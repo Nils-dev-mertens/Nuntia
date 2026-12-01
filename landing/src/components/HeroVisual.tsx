@@ -448,6 +448,11 @@ export default function HeroVisual() {
    * deltas, so a fast flick, a resize or a reload mid-page all land on the
    * right scale. The last quarter of the track holds the inbox at full size
    * instead of letting it start to leave the moment it fills the screen.
+   *
+   * The transform is not applied straight from the scroll position: a rAF loop
+   * eases the current progress toward the scroll-derived target every frame,
+   * so the card glides a fraction behind the scroll and settles instead of
+   * tracking it 1:1. The loop stops once it has settled.
    */
   useEffect(() => {
     if (reduceMotion) return
@@ -458,9 +463,11 @@ export default function HeroVisual() {
     if (!stage || !sticky || !frame) return
 
     let raf = 0
+    let last = 0
+    let current = 0
+    let target = 0
 
-    const update = () => {
-      raf = 0
+    const readTarget = () => {
       const rect = stage.getBoundingClientRect()
       // The sticky frame is the body below the site header, so its own height —
       // not the viewport's — is what the stage has to travel past.
@@ -469,7 +476,10 @@ export default function HeroVisual() {
       const progress =
         growth <= 0 ? 1 : Math.min(1, Math.max(0, -rect.top / growth))
       // Smoothstep, so the tilt comes away without a noticeable start or stop.
-      const eased = progress * progress * (3 - 2 * progress)
+      return progress * progress * (3 - 2 * progress)
+    }
+
+    const apply = (eased: number) => {
       const scale = DEMO_START_SCALE + (1 - DEMO_START_SCALE) * eased
       const tilt = DEMO_START_TILT * (1 - eased)
       // Scaling about the top edge leaves a gap below, so the frame also sits a
@@ -478,11 +488,27 @@ export default function HeroVisual() {
       frame.style.transform = `perspective(${DEMO_PERSPECTIVE}px) translateY(${drop.toFixed(2)}%) rotateX(${tilt.toFixed(2)}deg) scale(${scale.toFixed(4)})`
     }
 
-    const schedule = () => {
-      if (!raf) raf = requestAnimationFrame(update)
+    const step = (now: number) => {
+      raf = 0
+      // Delta-time exponential smoothing, so the glide feels the same at any
+      // refresh rate. The clamp keeps a background tab from jumping on return.
+      const dt = last ? Math.min(0.05, (now - last) / 1000) : 0
+      last = now
+      current += (target - current) * (1 - Math.exp(-dt * 12))
+      if (Math.abs(target - current) < 0.0005) current = target
+      apply(current)
+      if (current !== target) raf = requestAnimationFrame(step)
     }
 
-    update()
+    const schedule = () => {
+      target = readTarget()
+      if (!raf) {
+        last = 0
+        raf = requestAnimationFrame(step)
+      }
+    }
+
+    schedule()
     window.addEventListener('scroll', schedule, { passive: true })
     window.addEventListener('resize', schedule)
 
