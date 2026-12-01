@@ -213,7 +213,8 @@ Useful checks: `bun run typecheck`, `bun run lint`, `bun run build`.
 - [x] **Reconnect after revoked Google access** — a rejected/expired grant surfaces a "Reconnect Google" action instead of only a sync error
 - [x] **Decision pipeline wired (rules-first)** — split into rules → decision-model (Jev) → topic (LLM) stages, run from `syncThread` and recorded on `decisions`; keyless defaults keep behaviour identical
 - [x] **Jev decision model** behind the `DecisionModel` seam — importance, urgency, and a state to fill the rules' gap; configured in Settings, key encrypted at rest
-- [x] **LLM topic generator** behind the `TopicGenerator` seam — Anthropic, OpenAI or Gemini, provider-agnostic; configured in Settings
+- [x] **LLM topic generator** behind the `TopicGenerator` seam — Anthropic, OpenAI, Gemini or Mistral, provider-agnostic; configured in Settings
+- [x] **Mistral as a selectable LLM provider** — EU regional endpoint (`api.eu.mistral.ai`), `mistral-small-latest` default for classification and `mistral-medium-latest` recommended for reply generation, contract confirmed against the current Mistral docs; choice, price and residency terms recorded above and on the privacy page (see "Mistral: EU-based, and a model per task")
 - [x] **Replyability** — Jev asks "can this be replied to" and the answer is unified with machine-mail detection behind the schema column and composer behaviour; the user's own per-address list sits above both, is managed from Settings and can be added to from a thread or a picker of real senders (see "Can't reply to a sender")
 - [x] **Decision trigger** — the sync-time path plus a manual re-analyse action on the conversation, which re-runs the pipeline over the stored row with no Gmail round trip
 - [x] **Read and Done marks** — per-message "viewed" as a forward-only high-water mark set by opening a thread, and a Done mark only the user's own action sets; Done moves the thread out of the state groups into its own section, and both survive every rebuild — newer mail voids Done (see "Read is not doing")
@@ -536,14 +537,54 @@ Two consequences shaped the client:
 null`). Asking it always would waste a call and invite the model to contradict a rule that
   is already certain.
 
-**The LLM providers differ only in transport.** Anthropic (`x-api-key`), OpenAI (bearer), and
-Gemini (`x-goog-api-key`, model in the path) each have one `complete` function, behind
-`completeLlm` so the reply drafter reuses it rather than reimplementing three request shapes;
+**The LLM providers differ only in transport.** Anthropic (`x-api-key`), OpenAI (bearer),
+Gemini (`x-goog-api-key`, model in the path), and Mistral (bearer, EU regional endpoint) each
+have one `complete` function, behind
+`completeLlm` so the reply drafter reuses it rather than reimplementing four request shapes;
 the prompt and the sanitiser are shared, and the _budget_ stays with the caller — a label and a
 reply want very different ones, and on OpenAI it has to cover hidden reasoning too. The sanitiser
 matters more than it sounds: models wrap a short label
 in quotes, a markdown fence, or a trailing period, and a chatty one adds a whole sentence —
 all of that is stripped, and an empty result becomes `null` rather than an empty topic.
+
+### Mistral: EU-based, and a model per task
+
+Mistral was added as a fourth selectable provider (issue #16) because it is Europe-based, which
+is a better GDPR position to describe on the privacy page — the importance/urgency/reply pipeline
+and every prose call send message content to whichever provider is configured. The existing three
+providers stay selectable; nothing was migrated, only new generation calls can change provider.
+
+- **API contract, checked not assumed.** Verified against the current Mistral docs
+  (docs.mistral.ai, checked 2026-12-01): the native `POST /v1/chat/completions` takes
+  `Authorization: Bearer <key>` and a `messages` list, caps output with `max_tokens` (there is no
+  `max_completion_tokens`, and no hidden reasoning to budget for, so `temperature: 0.2` is always
+  valid), and answers with the same chat-completion shape OpenAI uses — `choices[0].message.content`.
+  The adapter (`mistralComplete` in `llm.ts`) therefore sends `max_tokens`, not the OpenAI-only
+  parameter name.
+- **Endpoint.** The adapter calls `https://api.eu.mistral.ai/v1/chat/completions`. The global
+  `api.mistral.ai` commits to no inference location; the EU regional endpoint keeps request
+  processing in the EU, at 1.1x list price. Regional inference covers the model call only —
+  account, billing and analytics data can still be handled outside the region, which is why the
+  privacy page says "inference in the EU", not "all data in the EU".
+- **Model per task** (list price per 1M tokens, standard inference, from mistral.ai/pricing,
+  checked 2026-12-01; the EU endpoint bills both at 1.1x):
+  - **Classification** — topic labels, context updates, goal verdicts, tag/label meaning drafts:
+    default `mistral-small-latest` at **$0.15 input / $0.60 output**. These run on every sync, so
+    the cheap model is the default in `DEFAULT_LLM_MODELS`.
+  - **Reply generation** — suggested-reply drafts: `mistral-medium-latest` at
+    **$1.50 input / $7.50 output**, set in the Settings model field when drafts matter more than
+    the per-call cost. Drafts are on-demand, so the bigger model does not tax every sync.
+- **Residency, sub-processors, retention** (for the privacy page's AI section; from Mistral's
+  help center, Trust Center and DPA, checked 2026-12-01): Mistral AI is a French company
+  (Paris) with no US parent; data is hosted in the EEA by default and in the US only when the US
+  endpoint is chosen. It publishes a DPA and a sub-processor list; some sub-processors sit outside
+  the EU and are covered by GDPR Art. 46 safeguards (SCCs). API inputs and outputs are kept for
+  **30 rolling days** for abuse monitoring unless **zero data retention** is activated on the
+  account (on request, for eligible stateless pay-as-you-go calls), and API customer data is **not
+  used for training** by default on paid plans (Labs/preview models excepted).
+- **Tests.** The adapter has a recorded-response test in `llm.test.ts` (EU endpoint, bearer auth,
+  `max_tokens` body, response parsing) and one in `draft.test.ts` (draft budget under Mistral's
+  parameter name), the same shape as the other three providers.
 
 ## Suggested replies are drafts, not sends
 

@@ -133,6 +133,32 @@ describe('LlmReplyDrafter', () => {
     expect(await drafter.draft(REQUEST)).toBe('Tuesday works.')
   })
 
+  test('reads a Mistral response and caps the draft with max_tokens', async () => {
+    let sent: Record<string, unknown> = {}
+    const fetchImpl: FetchLike = async (url, init) => {
+      expect(url).toContain('api.eu.mistral.ai')
+      expect(init.headers.authorization).toBe('Bearer k')
+      sent = JSON.parse(init.body) as Record<string, unknown>
+      return json(200, {
+        choices: [{ message: { content: 'Tuesday works.' } }],
+      })
+    }
+
+    const drafter = new LlmReplyDrafter({
+      provider: 'mistral',
+      apiKey: 'k',
+      model: 'mistral-medium-latest',
+      fetchImpl,
+    })
+
+    expect(await drafter.draft(REQUEST)).toBe('Tuesday works.')
+    expect(drafter.name).toBe('llm:mistral')
+    // A reply-sized budget, under Mistral's own parameter name.
+    expect(sent.max_tokens).toBe(1_024)
+    expect(sent.max_completion_tokens).toBeUndefined()
+    expect(sent.temperature).toBe(0.2)
+  })
+
   test('keeps the greeting and signature when the send path adds neither', async () => {
     const fetchImpl: FetchLike = async () =>
       json(200, {
