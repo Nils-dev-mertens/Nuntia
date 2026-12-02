@@ -127,13 +127,27 @@ import {
   STATE_ORDER,
 } from '#/lib/conversation-state.ts'
 
-/** Provider choices for the topic generator. Labels only — no server code. */
-const PROVIDERS: Array<{ value: '' | LlmProvider; label: string }> = [
-  { value: '', label: 'Off — no topic labels' },
-  { value: 'anthropic', label: 'Anthropic' },
-  { value: 'openai', label: 'OpenAI' },
-  { value: 'gemini', label: 'Google Gemini' },
+/**
+ * Provider choices for the topic generator. Labels only — no server code.
+ *
+ * `model` mirrors `DEFAULT_LLM_MODELS` in `lib/ai/llm.ts` for the placeholder:
+ * the component cannot import that module (it is not browser-pure), so the
+ * default model name is repeated here. Mistral is the default selection.
+ */
+const PROVIDERS: Array<{
+  value: '' | LlmProvider
+  label: string
+  model: string
+}> = [
+  { value: '', label: 'Off — no topic labels', model: '' },
+  { value: 'mistral', label: 'Mistral (EU)', model: 'mistral-small-latest' },
+  { value: 'anthropic', label: 'Anthropic', model: 'claude-3-5-haiku-latest' },
+  { value: 'openai', label: 'OpenAI', model: 'gpt-4.1-mini' },
+  { value: 'gemini', label: 'Google Gemini', model: 'gemini-2.5-flash' },
 ]
+
+/** The provider preselected when the user has not chosen one yet. */
+const DEFAULT_LLM_PROVIDER: LlmProvider = 'mistral'
 
 const PROVIDER_VALUES = new Set(PROVIDERS.map((p) => p.value))
 
@@ -2675,7 +2689,7 @@ function SettingsForm({ result }: { result: SignedInSettings }) {
   const [clearJevKey, setClearJevKey] = useState(false)
 
   const [llmProvider, setLlmProvider] = useState<'' | LlmProvider>(
-    settings.llmProvider ?? '',
+    settings.llmProvider ?? DEFAULT_LLM_PROVIDER,
   )
   const [llmModel, setLlmModel] = useState(settings.llmModel ?? '')
   const [llmApiKey, setLlmApiKey] = useState('')
@@ -3449,7 +3463,10 @@ function SettingsForm({ result }: { result: SignedInSettings }) {
                   >
                     <input
                       value={llmModel}
-                      placeholder="gemini-2.5-flash"
+                      placeholder={
+                        PROVIDERS.find((p) => p.value === llmProvider)?.model ??
+                        ''
+                      }
                       disabled={llmProvider === ''}
                       onChange={(event) => setLlmModel(event.target.value)}
                       className={inputClass}
@@ -3690,7 +3707,10 @@ function SettingsForm({ result }: { result: SignedInSettings }) {
 
         {activePanel === 'agents' ? (
           <div className="mt-6">
-            <AgentsSection initialTokens={mcpTokens} mcpEndpoint={mcpEndpoint} />
+            <AgentsSection
+              initialTokens={mcpTokens}
+              mcpEndpoint={mcpEndpoint}
+            />
           </div>
         ) : null}
 

@@ -7,9 +7,9 @@
  * updater — and `draft.ts`, the reply drafter. Neither is the decision layer:
  * Jev makes decisions, an LLM writes text. See `decision.ts`.
  *
- * Three providers are supported behind one interface (Anthropic, OpenAI, Gemini),
- * each with a bring-your-own key. Adding a fourth means one more `complete`
- * function and one more case in the factory — nothing upstream changes.
+ * Four providers are supported behind one interface (Anthropic, OpenAI, Gemini,
+ * Mistral), each with a bring-your-own key. Adding another means one more
+ * `complete` function and one more case in the factory — nothing upstream changes.
  *
  * Every provider call carries a `log` label, so a failure names the service and
  * the model in the AI log rather than only appearing in a terminal.
@@ -18,19 +18,29 @@
 import { asRecord, isRecord, postJson } from './http.ts'
 import type { FetchLike } from './http.ts'
 
-export type LlmProvider = 'anthropic' | 'openai' | 'gemini'
+export type LlmProvider = 'anthropic' | 'openai' | 'gemini' | 'mistral'
 
 export const LLM_PROVIDERS: readonly LlmProvider[] = [
   'anthropic',
   'openai',
   'gemini',
+  'mistral',
 ]
 
-/** Sensible per-provider defaults; `LLM_MODEL` overrides them. */
+/**
+ * Sensible per-provider defaults; the model setting overrides them.
+ *
+ * Mistral's default is the small model: the always-on calls (topic labels,
+ * context updates, goal verdicts) are classification, and `mistral-small-latest`
+ * is the cheap one for those. Reply generation wants the bigger
+ * `mistral-medium-latest` — the per-task choice and both prices are recorded
+ * in PLAN.md, and the model field in Settings is where it is set.
+ */
 export const DEFAULT_LLM_MODELS: Record<LlmProvider, string> = {
   anthropic: 'claude-3-5-haiku-latest',
   openai: 'gpt-4.1-mini',
   gemini: 'gemini-2.5-flash',
+  mistral: 'mistral-small-latest',
 }
 
 export type LlmConfig = {
@@ -64,6 +74,8 @@ export async function completeLlm(
     case 'gemini':
       // Deliberately no output cap on this one — see `geminiComplete`.
       return geminiComplete(config, prompt)
+    case 'mistral':
+      return mistralComplete(config, prompt, maxTokens)
   }
 }
 
@@ -129,6 +141,16 @@ async function openaiComplete(
     'OpenAI response',
   )
 
+  return firstChoiceContent(json)
+}
+
+/**
+ * The text of the first choice of a chat-completion-shaped response.
+ *
+ * OpenAI and Mistral both answer `{ choices: [{ message: { content } }] }`, so
+ * the parse lives here once rather than in each adapter.
+ */
+function firstChoiceContent(json: Record<string, unknown>): string {
   const first = Array.isArray(json.choices) ? json.choices[0] : undefined
   if (isRecord(first) && isRecord(first.message)) {
     const content = first.message.content
@@ -187,6 +209,45 @@ async function geminiComplete(
     }
   }
   return ''
+}
+
+/**
+ * Mistral, on the EU regional endpoint.
+ *
+ * The contract was checked against the current Mistral docs
+ * (docs.mistral.ai/api/endpoint/chat), not assumed from OpenAI compatibility:
+ * the native `POST /v1/chat/completions` takes a bearer key and a `messages`
+ * list, caps output with `max_tokens` — there is no `max_completion_tokens`
+ * here and no hidden reasoning to budget for, so `temperature` is always valid
+ * — and answers with the same chat-completion shape OpenAI uses.
+ *
+ * The EU endpoint is deliberate: the global `api.mistral.ai` commits to no
+ * inference location, while `api.eu.mistral.ai` keeps request processing in
+ * the EU (billed at 1.1x list price). The choice, the price and the residency
+ * terms behind it are recorded in PLAN.md.
+ */
+async function mistralComplete(
+  config: LlmConfig,
+  prompt: string,
+  maxTokens: number,
+): Promise<string> {
+  const json = asRecord(
+    await postJson({
+      url: 'https://api.eu.mistral.ai/v1/chat/completions',
+      headers: { authorization: `Bearer ${config.apiKey}` },
+      body: {
+        model: config.model,
+        max_tokens: maxTokens,
+        temperature: 0.2,
+        messages: [{ role: 'user', content: prompt }],
+      },
+      fetchImpl: config.fetchImpl,
+      log: { service: `llm:${config.provider}`, model: config.model },
+    }),
+    'Mistral response',
+  )
+
+  return firstChoiceContent(json)
 }
 
 /**

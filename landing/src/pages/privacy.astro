@@ -1,7 +1,7 @@
 ---
 import SiteLayout from '../layouts/SiteLayout.astro'
 
-const updated = '19 November 2026'
+const updated = '1 December 2026'
 const contactEmail = 'nilsdevmertens@gmail.com'
 
 const sections = [
@@ -35,7 +35,9 @@ const sections = [
   {
     title: 'The AI helpers',
     body: [
-      'The AI helpers are off unless you connect your own key with Anthropic, OpenAI or Google. When you use a helper, the part of the mail it needs is sent to that provider under your account. Nuntia does not train models on your mail.',
+      'The AI helpers are off unless you connect your own key with Mistral, Anthropic, OpenAI or Google. When you use a helper, the part of the mail it needs is sent to that provider under your account. Nuntia does not train models on your mail.',
+      'With Mistral, Nuntia calls the EU endpoint (api.eu.mistral.ai), so the model processes your mail on infrastructure in the European Union. Mistral is a French company and hosts account data in the EEA by default; it publishes a data processing agreement and a list of sub-processors, some of which are outside the EU and covered by EU standard contractual clauses.',
+      'Mistral keeps API requests and responses for 30 rolling days to monitor abuse, unless zero data retention is switched on for your account, and on paid plans it does not use API data to train its models (preview “Labs” models excepted). The other providers have their own retention and training terms, which you accept when you create the key with them.',
       'Nuntia’s AI log records the service, model, outcome and duration of each call. It does not record the message text. What the provider does with a request is governed by your agreement with that provider.',
     ],
   },
