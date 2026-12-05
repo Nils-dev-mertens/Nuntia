@@ -37,6 +37,14 @@ export { isRichHtml } from './rich.ts'
 export { sanitizeEmailHtml } from './sanitize.ts'
 
 export {
+  hasSignatureMarkup,
+  sanitizeSignatureForSave,
+  sanitizeSignatureHtml,
+  SIGNATURE_HTML_LIMIT,
+  signatureToPlainText,
+} from './signature.ts'
+
+export {
   hasInlineImage,
   parseRawMessage,
   selectAttachments,

@@ -66,9 +66,9 @@ export type NewMessageResult = {
   accountId: string
 }
 
-const MAX_RECIPIENTS = 50
-const MAX_SUBJECT_LENGTH = 300
-const MAX_BODY_LENGTH = 500_000
+export const MAX_RECIPIENTS = 50
+export const MAX_SUBJECT_LENGTH = 300
+export const MAX_BODY_LENGTH = 500_000
 
 /** Deliberately loose; the provider is the real authority on what it accepts. */
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -78,8 +78,11 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
  *
  * Case is folded for the duplicate check only: `Alice@` and `alice@` are the
  * same recipient, but the address is sent as the user typed it.
+ *
+ * Exported because the concept and scheduled-send stores validate the same
+ * fields with the same sentences before anything is persisted.
  */
-function parseAddresses(
+export function parseAddresses(
   values: string[],
   label: 'To' | 'Cc' | 'Bcc',
 ): string[] {

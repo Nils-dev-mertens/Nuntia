@@ -6,6 +6,11 @@
  * other email they've ever got.
  */
 
+import {
+  hasSignatureMarkup,
+  sanitizeSignatureHtml,
+  signatureToPlainText,
+} from './signature.ts'
 import type { ParsedMessage } from './types.ts'
 
 export type ComposeInput = {
@@ -211,7 +216,14 @@ function composeText(input: ComposeInput): string {
   }
 
   const signature = input.signature?.trim()
-  if (signature) sections.push(signature)
+  if (signature) {
+    // A rich signature travels as its plain-text shadow in the text part.
+    sections.push(
+      hasSignatureMarkup(signature)
+        ? signatureToPlainText(signature)
+        : signature,
+    )
+  }
 
   if (input.quoteOriginal && input.original) {
     const quoted = [
@@ -289,9 +301,18 @@ function bodyHtml(input: {
   if (greeting) sections.push(`<p>${escapeHtml(greeting)}</p>`)
   if (body) sections.push(`<p>${escapeHtml(body).replace(/\n/g, '<br>')}</p>`)
   // Signature before the quote (when there is one), matching the plain-text part:
-  // it belongs to the user's own message, not to what they are quoting.
-  if (signature)
-    sections.push(`<p>${escapeHtml(signature).replace(/\n/g, '<br>')}</p>`)
+  // it belongs to the user's own message, not to what they are quoting. A rich
+  // signature is already sanitised at save time and sanitised again here, so it
+  // goes in as markup rather than escaped text — colour and bold would be
+  // literal "<b>" otherwise.
+  if (signature) {
+    if (hasSignatureMarkup(signature)) {
+      const clean = sanitizeSignatureHtml(signature)
+      if (clean) sections.push(`<div>${clean}</div>`)
+    } else {
+      sections.push(`<p>${escapeHtml(signature).replace(/\n/g, '<br>')}</p>`)
+    }
+  }
 
   return sections.join('')
 }

@@ -778,6 +778,115 @@ export const replyStyles = sqliteTable(
   (table) => [index('reply_styles_user_idx').on(table.userId)],
 )
 
+/**
+ * An unsent new thread: the "concept" of a message.
+ *
+ * When the composer for a new thread holds a body and the user has not sent it
+ * (the window was closed, the page was left), the draft is kept here rather
+ * than lost, and reopening compose restores it. One per mailbox: there is a
+ * single in-progress new thread at a time, so the unique index on
+ * `(user, account)` is what makes the save an upsert instead of a growing pile.
+ *
+ * The recipient lists and attachments are JSON in encrypted columns, the same
+ * shape the send path takes, so a concept resumes into the composer unchanged.
+ */
+export const concepts = sqliteTable(
+  'concepts',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    /** Encrypted JSON arrays of addresses, as the composer typed them. */
+    to: encryptedText('to_json').notNull(),
+    cc: encryptedText('cc_json').notNull(),
+    bcc: encryptedText('bcc_json').notNull(),
+    subject: encryptedText('subject').notNull(),
+    body: encryptedText('body').notNull(),
+    /** Encrypted JSON of `{ filename, contentType, data }` uploads. */
+    attachments: encryptedText('attachments_json').notNull(),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
+      .notNull()
+      .default(sql`(unixepoch() * 1000)`),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' })
+      .notNull()
+      .default(sql`(unixepoch() * 1000)`),
+  },
+  (table) => [
+    uniqueIndex('concepts_user_account_idx').on(table.userId, table.accountId),
+  ],
+)
+
+export const SCHEDULED_SEND_STATUSES = [
+  'pending',
+  'sent',
+  'cancelled',
+  'failed',
+] as const
+
+export type ScheduledSendStatus = (typeof SCHEDULED_SEND_STATUSES)[number]
+
+/**
+ * A message scheduled to send later.
+ *
+ * The composer's "Send later" writes one of these instead of handing the
+ * message to the provider; a due row is dispatched by `dispatchDueScheduledSends`
+ * (run when the mailbox loads and when the composer opens) through the ordinary
+ * send path, so a scheduled message gets the same greeting, signature,
+ * validation and attachment handling as one sent immediately.
+ *
+ * `status` starts `pending`; dispatch moves it to `sent` (with the provider's
+ * thread id) or `failed` (with the provider's sentence in `error`). A row the
+ * user cancels while still pending becomes `cancelled` and is never dispatched.
+ */
+export const scheduledSends = sqliteTable(
+  'scheduled_sends',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id, { onDelete: 'cascade' }),
+    /** Encrypted JSON arrays of addresses, as the composer typed them. */
+    to: encryptedText('to_json').notNull(),
+    cc: encryptedText('cc_json').notNull(),
+    bcc: encryptedText('bcc_json').notNull(),
+    subject: encryptedText('subject').notNull(),
+    body: encryptedText('body').notNull(),
+    /** Encrypted JSON of `{ filename, contentType, data }` uploads. */
+    attachments: encryptedText('attachments_json').notNull(),
+    /** When the message must leave. */
+    sendAt: integer('send_at', { mode: 'timestamp_ms' }).notNull(),
+    status: text('status')
+      .$type<ScheduledSendStatus>()
+      .notNull()
+      .default('pending'),
+    /** The provider thread the dispatched send created, when it reports one. */
+    threadId: text('thread_id'),
+    /** The provider's refusal when dispatch failed; shown verbatim. */
+    error: text('error'),
+    sentAt: integer('sent_at', { mode: 'timestamp_ms' }),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' })
+      .notNull()
+      .default(sql`(unixepoch() * 1000)`),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' })
+      .notNull()
+      .default(sql`(unixepoch() * 1000)`),
+  },
+  (table) => [
+    index('scheduled_sends_user_status_send_idx').on(
+      table.userId,
+      table.status,
+      table.sendAt,
+    ),
+  ],
+)
+
 /** Per-sender parsing and reply-style preferences owned by an account. */
 export const senderProfiles = sqliteTable(
   'sender_profiles',
@@ -1855,3 +1964,5 @@ export type OrganizationRuleRow = typeof organizationRules.$inferSelect
 export type FormParticipation = typeof formParticipation.$inferSelect
 export type Decision = typeof decisions.$inferSelect
 export type ContextRevision = typeof contextRevisions.$inferSelect
+export type Concept = typeof concepts.$inferSelect
+export type ScheduledSend = typeof scheduledSends.$inferSelect

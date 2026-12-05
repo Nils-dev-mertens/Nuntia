@@ -12,6 +12,7 @@ import { and, between, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 
 import { db } from '#/db/index.ts'
 import { withWriteLock } from '#/lib/db/write-lock.ts'
+import { sanitizeSignatureForSave } from '#/lib/mail/signature.ts'
 import { replyStylesForUser } from '#/lib/reply-styles.ts'
 import {
   attachments,
@@ -635,12 +636,15 @@ export async function saveAccountParsingDefaults(
     parsing: ParsingPreferences
   },
 ): Promise<void> {
+  // Sanitised here, at the store, so a rich signature cannot be persisted in a
+  // form the send path would have to trust.
+  const signature = sanitizeSignatureForSave(defaults.signature)
   await withWriteLock(async () => {
     await db
       .update(accounts)
       .set({
         defaultReplyGreeting: defaults.greeting,
-        defaultReplySignature: defaults.signature,
+        defaultReplySignature: signature,
         defaultStripQuotedHistory: defaults.parsing.stripQuotedHistory,
         defaultStripGreeting: defaults.parsing.stripGreeting,
         defaultStripSignature: defaults.parsing.stripSignature,

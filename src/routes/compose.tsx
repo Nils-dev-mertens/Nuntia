@@ -10,8 +10,12 @@ import { createFileRoute, redirect, useRouter } from '@tanstack/react-router'
 
 import { Compose } from '#/components/compose.tsx'
 import {
+  cancelScheduledSendAction,
+  deleteConceptAction,
   loadComposeState,
   loadStylePreview,
+  saveConceptAction,
+  scheduleMessageAction,
   sendMessageAction,
 } from '#/lib/mailbox/compose-actions.ts'
 
@@ -25,14 +29,22 @@ export const Route = createFileRoute('/compose')({
 })
 
 function ComposePage() {
-  const { accounts, suggestions } = Route.useLoaderData()
+  const { accounts, suggestions, concepts, scheduled } = Route.useLoaderData()
   const router = useRouter()
 
   return (
     <Compose
       accounts={accounts}
       suggestions={suggestions}
+      concepts={concepts}
+      scheduled={scheduled}
       loadStyle={(input) => loadStylePreview({ data: input })}
+      onSaveConcept={(input) => saveConceptAction({ data: input })}
+      onDeleteConcept={(accountId) =>
+        deleteConceptAction({ data: { accountId } })
+      }
+      onSchedule={(input) => scheduleMessageAction({ data: input })}
+      onCancelScheduled={(id) => cancelScheduledSendAction({ data: { id } })}
       submit={async (input) => {
         const result = await sendMessageAction({ data: input })
 
