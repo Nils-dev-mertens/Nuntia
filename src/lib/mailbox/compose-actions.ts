@@ -13,6 +13,20 @@ import type { ComposeInput } from '#/components/compose.tsx'
 import type { RecipientSuggestion } from '#/components/recipient-field.tsx'
 import { getSession, listAccounts, ownsAccount } from '#/lib/auth/index.ts'
 import { listContactSuggestions } from '#/lib/contacts/index.ts'
+import { hasSignatureMarkup, sanitizeSignatureHtml } from '#/lib/mail/index.ts'
+import type { ConceptDraft } from '#/lib/mailbox/concepts.ts'
+import {
+  deleteConcept,
+  listConcepts,
+  saveConcept,
+} from '#/lib/mailbox/concepts.ts'
+import type { ScheduledSendInfo } from '#/lib/mailbox/scheduler.ts'
+import {
+  cancelScheduledSend,
+  dispatchDueScheduledSends,
+  listScheduledSends,
+  scheduleMessage,
+} from '#/lib/mailbox/scheduler.ts'
 import {
   sendNewMessage,
   resolveNewMessageStyle,
@@ -30,16 +44,32 @@ export const loadComposeState = createServerFn({ method: 'GET' }).handler(
         signedIn: true
         accounts: Array<{ id: string; email: string }>
         suggestions: RecipientSuggestion[]
+        concepts: ConceptDraft[]
+        scheduled: ScheduledSendInfo[]
       }
   > => {
     const session = await getSession()
     if (!session) return { signedIn: false }
+
+    // Due scheduled sends leave through the ordinary send path. A failure here
+    // (a provider refusing one row) is recorded on the row itself and must not
+    // keep the composer from opening.
+    try {
+      await dispatchDueScheduledSends(session.userId)
+    } catch (error) {
+      console.warn('[compose] dispatching scheduled sends failed:', error)
+    }
 
     const accounts = await listAccounts(session.userId)
     const suggestions = await listContactSuggestions(
       accounts.map((account) => account.id),
       accounts.flatMap((account) => [account.id, account.email]),
     )
+
+    const [concepts, scheduled] = await Promise.all([
+      listConcepts(session.userId),
+      listScheduledSends(session.userId),
+    ])
 
     return {
       signedIn: true,
@@ -51,6 +81,8 @@ export const loadComposeState = createServerFn({ method: 'GET' }).handler(
         email: suggestion.email,
         name: suggestion.name,
       })),
+      concepts,
+      scheduled,
     }
   },
 )
@@ -67,17 +99,25 @@ export const loadStylePreview = createServerFn({ method: 'GET' })
   .handler(
     async ({
       data,
-    }): Promise<{ greeting: string | null; signature: string | null }> => {
+    }): Promise<{
+      greeting: string | null
+      signature: string | null
+      signatureHtml: string | null
+    }> => {
       const session = await getSession()
-      if (!session) return { greeting: null, signature: null }
+      if (!session)
+        return { greeting: null, signature: null, signatureHtml: null }
+
+      // A rich signature is returned twice: as stored (the text part of the
+      // outgoing message reads its plain-text shadow) and sanitised, for the
+      // preview to render. Sanitising here means the browser never has to.
+      const empty = { greeting: null, signature: null, signatureHtml: null }
 
       try {
         const accountId = data.accountId.trim().toLowerCase()
-        if (!(await ownsAccount(session.userId, accountId))) {
-          return { greeting: null, signature: null }
-        }
+        if (!(await ownsAccount(session.userId, accountId))) return empty
 
-        return await resolveNewMessageStyle(
+        const style = await resolveNewMessageStyle(
           accountId,
           Array.isArray(data.recipients)
             ? data.recipients.filter(
@@ -86,10 +126,146 @@ export const loadStylePreview = createServerFn({ method: 'GET' })
               )
             : [],
         )
+
+        return {
+          greeting: style.greeting,
+          signature: style.signature,
+          signatureHtml: hasSignatureMarkup(style.signature)
+            ? sanitizeSignatureHtml(style.signature) || null
+            : null,
+        }
       } catch (error) {
         // A preview is a nicety; failing to build one must not break the page.
         console.warn('[compose] could not resolve the message style:', error)
-        return { greeting: null, signature: null }
+        return empty
+      }
+    },
+  )
+
+/**
+ * Save the in-progress new thread as a concept, so closing the composer
+ * without sending does not lose the body. Called by the composer's debounced
+ * auto-save whenever a body is present.
+ */
+export const saveConceptAction = createServerFn({ method: 'POST' })
+  .validator(
+    (data: Omit<ConceptDraft, 'id' | 'updatedAt'> & { accountId: string }) =>
+      data,
+  )
+  .handler(
+    async ({
+      data,
+    }): Promise<{ error: string | null; concept: ConceptDraft | null }> => {
+      const session = await getSession()
+      if (!session) return { error: 'You are not signed in.', concept: null }
+
+      try {
+        const concept = await saveConcept({
+          userId: session.userId,
+          accountId: data.accountId,
+          to: data.to,
+          cc: data.cc,
+          bcc: data.bcc,
+          subject: data.subject,
+          body: data.body,
+          attachments: data.attachments,
+        })
+        return { error: null, concept }
+      } catch (error) {
+        return {
+          error:
+            error instanceof Error
+              ? error.message
+              : 'Could not save the concept.',
+          concept: null,
+        }
+      }
+    },
+  )
+
+/** Discard a concept — after the message was sent or scheduled, or on request. */
+export const deleteConceptAction = createServerFn({ method: 'POST' })
+  .validator((data: { accountId: string }) => data)
+  .handler(async ({ data }): Promise<{ error: string | null }> => {
+    const session = await getSession()
+    if (!session) return { error: 'You are not signed in.' }
+
+    try {
+      await deleteConcept(session.userId, data.accountId)
+      return { error: null }
+    } catch (error) {
+      return {
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Could not delete the concept.',
+      }
+    }
+  })
+
+/**
+ * Schedule the composed message to send later instead of now.
+ *
+ * `sendAt` arrives as epoch milliseconds from the composer's datetime picker.
+ */
+export const scheduleMessageAction = createServerFn({ method: 'POST' })
+  .validator((data: ComposeInput & { sendAt: number }) => data)
+  .handler(
+    async ({
+      data,
+    }): Promise<{
+      error: string | null
+      scheduled: ScheduledSendInfo | null
+    }> => {
+      const session = await getSession()
+      if (!session) {
+        return { error: 'You are not signed in.', scheduled: null }
+      }
+
+      try {
+        const scheduled = await scheduleMessage({
+          userId: session.userId,
+          accountId: data.accountId,
+          to: data.to,
+          cc: data.cc,
+          bcc: data.bcc,
+          subject: data.subject,
+          body: data.body,
+          attachments: data.attachments,
+          sendAt: data.sendAt,
+        })
+        return { error: null, scheduled }
+      } catch (error) {
+        return {
+          error:
+            error instanceof Error
+              ? error.message
+              : 'Could not schedule the message.',
+          scheduled: null,
+        }
+      }
+    },
+  )
+
+/** Cancel a pending scheduled send from the composer's list. */
+export const cancelScheduledSendAction = createServerFn({ method: 'POST' })
+  .validator((data: { id: string }) => data)
+  .handler(
+    async ({ data }): Promise<{ error: string | null; cancelled: boolean }> => {
+      const session = await getSession()
+      if (!session) return { error: 'You are not signed in.', cancelled: false }
+
+      try {
+        const cancelled = await cancelScheduledSend(session.userId, data.id)
+        return { error: null, cancelled }
+      } catch (error) {
+        return {
+          error:
+            error instanceof Error
+              ? error.message
+              : 'Could not cancel the scheduled message.',
+          cancelled: false,
+        }
       }
     },
   )

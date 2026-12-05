@@ -11,8 +11,13 @@ import { useEffect, useRef } from 'react'
 import { X } from 'lucide-react'
 
 import { Compose } from '#/components/compose.tsx'
-import type { ComposeStyle, ComposeInput } from '#/components/compose.tsx'
-import type { ComposeAccount } from '#/components/compose.tsx'
+import type {
+  ComposeStyle,
+  ComposeInput,
+  ComposeAccount,
+  ConceptDraft,
+  ScheduledSend,
+} from '#/components/compose.tsx'
 import type { RecipientSuggestion } from '#/components/recipient-field.tsx'
 
 export function ComposeOverlay({
@@ -22,6 +27,12 @@ export function ComposeOverlay({
   suggestions,
   loadStyle,
   submit,
+  concepts,
+  scheduled,
+  onSaveConcept,
+  onDeleteConcept,
+  onSchedule,
+  onCancelScheduled,
 }: {
   open: boolean
   onClose: () => void
@@ -35,6 +46,18 @@ export function ComposeOverlay({
     error: string | null
     threadId: string | null
   }>
+  concepts?: ConceptDraft[]
+  scheduled?: ScheduledSend[]
+  onSaveConcept?: (
+    input: ComposeInput,
+  ) => Promise<{ error: string | null; concept: ConceptDraft | null }>
+  onDeleteConcept?: (accountId: string) => Promise<{ error: string | null }>
+  onSchedule?: (
+    input: ComposeInput & { sendAt: number },
+  ) => Promise<{ error: string | null; scheduled: ScheduledSend | null }>
+  onCancelScheduled?: (
+    id: string,
+  ) => Promise<{ error: string | null; cancelled: boolean }>
 }) {
   const panel = useRef<HTMLDivElement>(null)
   // Held in a ref: the parent passes a fresh closure on every render, and the
@@ -135,6 +158,12 @@ export function ComposeOverlay({
               suggestions={suggestions}
               loadStyle={loadStyle}
               submit={submit}
+              concepts={concepts}
+              scheduled={scheduled}
+              onSaveConcept={onSaveConcept}
+              onDeleteConcept={onDeleteConcept}
+              onSchedule={onSchedule}
+              onCancelScheduled={onCancelScheduled}
               embedded
             />
           )}

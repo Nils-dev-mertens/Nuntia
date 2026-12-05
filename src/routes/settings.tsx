@@ -40,6 +40,7 @@ import {
 } from 'lucide-react'
 
 import { AppShell } from '#/components/app-shell.tsx'
+import { SignatureEditor } from '#/components/signature-editor.tsx'
 
 import {
   createMcpToken,
@@ -395,8 +396,8 @@ const saveParsingDefaultsAction = createServerFn({ method: 'POST' })
       typeof data.parsing.stripSignature !== 'boolean' ||
       typeof data.greeting !== 'string' ||
       typeof data.signature !== 'string' ||
-      data.greeting.length > 200 ||
-      data.signature.length > 1000
+      data.greeting.length > REPLY_STYLE_LIMITS.greeting ||
+      data.signature.length > REPLY_STYLE_LIMITS.signature
     ) {
       return { error: 'Parsing settings are invalid or too long.' }
     }
@@ -1012,6 +1013,19 @@ export const Route = createFileRoute('/settings')({
   },
   component: Settings,
 })
+
+/**
+ * First line of a signature as plain text, for list rows: a rich signature is
+ * stored as a small HTML subset, and showing the tags would be noise.
+ */
+function signatureSnippet(value: string | null | undefined): string {
+  if (!value) return 'No signature'
+  const plain = value
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .trim()
+  return plain.split('\n')[0] || 'No signature'
+}
 
 function Field({
   label,
@@ -2230,7 +2244,7 @@ function ReplyStylesEditor({
                   </p>
                   <p className="truncate text-[11px] text-muted-foreground">
                     {style.greeting || 'No greeting'} ·{' '}
-                    {style.signature?.split('\n')[0] || 'No signature'}
+                    {signatureSnippet(style.signature)}
                   </p>
                 </div>
                 <div className="flex shrink-0 gap-1.5">
@@ -2292,14 +2306,14 @@ function ReplyStylesEditor({
             className={inputClass}
           />
         </Field>
-        <Field label="Signature">
-          <textarea
+        <Field
+          label="Signature"
+          hint="Bold, italic, colour and an image are sent as styled HTML."
+        >
+          <SignatureEditor
             value={signature}
-            maxLength={REPLY_STYLE_LIMITS.signature}
-            rows={2}
             disabled={busy}
-            onChange={(event) => setSignature(event.target.value)}
-            className={inputClass}
+            onChange={setSignature}
           />
         </Field>
         <div className="flex items-center gap-2">
@@ -3995,7 +4009,11 @@ function SettingsForm({ result }: { result: SignedInSettings }) {
                                   Default signature
                                 </dt>
                                 <dd className="mt-0.5 whitespace-pre-wrap text-muted-foreground">
-                                  {account.defaultReplySignature || 'None'}
+                                  {account.defaultReplySignature
+                                    ? signatureSnippet(
+                                        account.defaultReplySignature,
+                                      )
+                                    : 'None'}
                                 </dd>
                               </div>
                             </dl>

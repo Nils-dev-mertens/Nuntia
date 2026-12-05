@@ -25,15 +25,21 @@ import { X } from 'lucide-react'
 import { AppShell } from '#/components/app-shell.tsx'
 import type { ShellSection } from '#/components/app-shell.tsx'
 import { ComposeOverlay } from '#/components/compose-overlay.tsx'
+import type { ConceptDraft, ScheduledSend } from '#/components/compose.tsx'
 import { QuestionsOverlay } from '#/components/questions-overlay.tsx'
 import { Inbox } from '#/components/inbox'
 import type { MailPreview } from '#/components/inbox'
 import { STATE_META, STATE_ORDER } from '#/lib/conversation-state'
 import {
+  cancelScheduledSendAction,
+  deleteConceptAction,
   loadComposeState,
   loadStylePreview,
+  saveConceptAction,
+  scheduleMessageAction,
   sendMessageAction,
 } from '#/lib/mailbox/compose-actions.ts'
+import { dispatchDueScheduledSends } from '#/lib/mailbox/scheduler.ts'
 import { getSession } from '#/lib/auth/index.ts'
 import { isMicrosoftConfigured } from '#/lib/auth/microsoft.ts'
 import {
@@ -86,6 +92,13 @@ const fetchInbox = createServerFn({ method: 'GET' }).handler(async () => {
       signedIn: false,
       microsoftConfigured: isMicrosoftConfigured(),
     } as const
+
+  // Due scheduled sends leave through the ordinary send path. Fire-and-forget:
+  // a slow provider must not hold the inbox list hostage, and a failure is
+  // recorded on the scheduled row itself, not here.
+  void dispatchDueScheduledSends(session.userId).catch((error) => {
+    console.warn('[mailbox] dispatching scheduled sends failed:', error)
+  })
 
   // Scoped to the signed-in user: every mailbox they own is read and merged into
   // one list, and no other account's mail is reachable from here.
@@ -764,6 +777,10 @@ function Home() {
   const [composeSuggestions, setComposeSuggestions] = useState<
     Array<{ email: string; name: string | null }>
   >([])
+  // Concepts (unsent new threads) and scheduled sends, fetched with the rest
+  // of the compose state when the window opens.
+  const [composeConcepts, setComposeConcepts] = useState<ConceptDraft[]>([])
+  const [composeScheduled, setComposeScheduled] = useState<ScheduledSend[]>([])
 
   /**
    * The sidebar's sections, in the order the user arranged them.
@@ -825,6 +842,8 @@ function Home() {
       .then((state) => {
         if (cancelled || !state.signedIn) return
         setComposeSuggestions(state.suggestions)
+        setComposeConcepts(state.concepts)
+        setComposeScheduled(state.scheduled)
       })
       .catch(() => {})
 
@@ -1009,11 +1028,57 @@ function Home() {
         accounts={payload.accounts}
         suggestions={composeSuggestions}
         loadStyle={(input) => loadStylePreview({ data: input })}
+        concepts={composeConcepts}
+        scheduled={composeScheduled}
+        onSaveConcept={async (input) => {
+          const result = await saveConceptAction({ data: input })
+          if (result.concept) {
+            setComposeConcepts((current) => [
+              result.concept!,
+              ...current.filter(
+                (entry) => entry.accountId !== result.concept!.accountId,
+              ),
+            ])
+          }
+          return result
+        }}
+        onDeleteConcept={async (accountId) => {
+          const result = await deleteConceptAction({ data: { accountId } })
+          if (!result.error) {
+            setComposeConcepts((current) =>
+              current.filter((entry) => entry.accountId !== accountId),
+            )
+          }
+          return result
+        }}
+        onSchedule={async (input) => {
+          const result = await scheduleMessageAction({ data: input })
+          if (result.scheduled) {
+            setComposeScheduled((current) => [result.scheduled!, ...current])
+          }
+          return result
+        }}
+        onCancelScheduled={async (id) => {
+          const result = await cancelScheduledSendAction({ data: { id } })
+          if (result.cancelled) {
+            setComposeScheduled((current) =>
+              current.map((entry) =>
+                entry.id === id
+                  ? { ...entry, status: 'cancelled' as const }
+                  : entry,
+              ),
+            )
+          }
+          return result
+        }}
         submit={async (input) => {
           const result = await sendMessageAction({ data: input })
 
           if (!result.error) {
             setComposeOpen(false)
+            setComposeConcepts((current) =>
+              current.filter((entry) => entry.accountId !== input.accountId),
+            )
             await router.invalidate()
 
             if (result.threadId) {

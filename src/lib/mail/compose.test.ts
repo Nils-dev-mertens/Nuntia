@@ -73,6 +73,32 @@ describe('composeNewMessage', () => {
 
     expect(composed.html).toContain('5 &lt; 6 &amp; 7 &gt; 6')
   })
+
+  test('a rich signature travels as markup in the HTML part and as text in the text part', () => {
+    const composed = composeNewMessage({
+      body: 'Lunch on Thursday?',
+      greeting: null,
+      signature:
+        '<p><b>Kind regards,</b> <span style="color: #c0392b">Bram</span></p>',
+    })
+
+    expect(composed.html).toContain('<b>Kind regards,</b>')
+    expect(composed.html).toContain('color:#c0392b')
+    expect(composed.html).not.toContain('&lt;b&gt;')
+    expect(composed.text).toBe('Lunch on Thursday?\n\nKind regards, Bram')
+  })
+
+  test('a rich signature is sanitised again on the way out', () => {
+    const composed = composeNewMessage({
+      body: 'Hi',
+      greeting: null,
+      signature: '<b onclick="alert(1)">Bram</b><script>alert(2)</script>',
+    })
+
+    expect(composed.html).toContain('<b>Bram</b>')
+    expect(composed.html).not.toContain('onclick')
+    expect(composed.html).not.toContain('script')
+  })
 })
 
 describe('applyGreetingName', () => {

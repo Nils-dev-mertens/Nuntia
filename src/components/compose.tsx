@@ -22,6 +22,8 @@ export type ComposeAccount = { id: string; email: string }
 export type ComposeStyle = {
   greeting: string | null
   signature: string | null
+  /** Sanitised HTML of a rich signature, for the preview to render. */
+  signatureHtml: string | null
 }
 
 type Attachment = {
@@ -41,6 +43,33 @@ export type ComposeInput = {
   attachments: Attachment[]
 }
 
+/** An unsent new thread saved as a concept, resumable from the composer. */
+export type ConceptDraft = {
+  id: string
+  accountId: string
+  to: string[]
+  cc: string[]
+  bcc: string[]
+  subject: string
+  body: string
+  attachments: Attachment[]
+  /** Serialised date; a Date when produced in-process, a string over the wire. */
+  updatedAt: string | Date
+}
+
+/** A message scheduled to send later. */
+export type ScheduledSend = {
+  id: string
+  accountId: string
+  subject: string
+  body: string
+  /** Serialised date; a Date when produced in-process, a string over the wire. */
+  sendAt: string | Date
+  status: 'pending' | 'sent' | 'cancelled' | 'failed'
+  error: string | null
+  threadId: string | null
+}
+
 /** Split a header field on commas/semicolons the way every mail client does. */
 function addressesOf(value: string): string[] {
   return value
@@ -52,12 +81,21 @@ function addressesOf(value: string): string[] {
 /** How long to wait after typing before asking what will be added. */
 const STYLE_PREVIEW_DEBOUNCE_MS = 400
 
+/** How long to wait after typing before the draft is saved as a concept. */
+const CONCEPT_AUTOSAVE_DEBOUNCE_MS = 1500
+
 export function Compose({
   accounts,
   suggestions,
   submit,
   loadStyle,
   embedded = false,
+  concepts = [],
+  scheduled = [],
+  onSaveConcept,
+  onDeleteConcept,
+  onSchedule,
+  onCancelScheduled,
 }: {
   accounts: ComposeAccount[]
   /** Addresses from the user's own mail, newest first. */
@@ -74,6 +112,24 @@ export function Compose({
   }) => Promise<ComposeStyle>
   /** Inside the inbox window: no page frame, no second "New message" title. */
   embedded?: boolean
+  /** Saved concepts (unsent new threads), newest first. */
+  concepts?: ConceptDraft[]
+  /** Scheduled sends, pending first. */
+  scheduled?: ScheduledSend[]
+  /** Auto-save the in-progress thread as a concept. */
+  onSaveConcept?: (
+    input: ComposeInput,
+  ) => Promise<{ error: string | null; concept: ConceptDraft | null }>
+  /** Discard the concept for a mailbox (after sending or scheduling). */
+  onDeleteConcept?: (accountId: string) => Promise<{ error: string | null }>
+  /** Schedule the message to send at a later time instead of sending now. */
+  onSchedule?: (
+    input: ComposeInput & { sendAt: number },
+  ) => Promise<{ error: string | null; scheduled: ScheduledSend | null }>
+  /** Cancel a pending scheduled send. */
+  onCancelScheduled?: (
+    id: string,
+  ) => Promise<{ error: string | null; cancelled: boolean }>
 }) {
   const [accountId, setAccountId] = useState(accounts[0]?.id ?? '')
   const [to, setTo] = useState('')
@@ -87,12 +143,39 @@ export function Compose({
   const [readingFiles, setReadingFiles] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const [style, setStyle] = useState<ComposeStyle>({
     greeting: null,
     signature: null,
+    signatureHtml: null,
   })
+  // Send-later: null means the plain Send button is used.
+  const [sendAt, setSendAt] = useState('')
+  const [showSendAt, setShowSendAt] = useState(false)
+  const [conceptSavedAt, setConceptSavedAt] = useState<Date | null>(null)
+  const [panel, setPanel] = useState<'concepts' | 'scheduled' | null>(null)
 
   const filePicker = useRef<HTMLInputElement>(null)
+
+  // Resume the unsent concept for the starting mailbox: a new thread with a
+  // body that was never sent comes back exactly as it was left. Only on mount,
+  // and only when the composer is still empty — never over what the user typed.
+  const resumedRef = useRef(false)
+  useEffect(() => {
+    if (resumedRef.current || !concepts.length) return
+    const concept = concepts.find((entry) => entry.accountId === accountId)
+    if (!concept) return
+    resumedRef.current = true
+    setAccountId(concept.accountId)
+    setTo(concept.to.join(', '))
+    setCc(concept.cc.join(', '))
+    setBcc(concept.bcc.join(', '))
+    if (concept.cc.length > 0) setShowCc(true)
+    if (concept.bcc.length > 0) setShowBcc(true)
+    setSubject(concept.subject)
+    setBody(concept.body)
+    setAttachments(concept.attachments)
+  }, [accountId, concepts])
 
   // Held in a ref so the preview effect keys off the recipient alone: the prop is
   // a fresh closure on every parent render, and re-running the request on each of
@@ -135,6 +218,34 @@ export function Compose({
       clearTimeout(timer)
     }
   }, [accountId, greetedRecipients])
+
+  // Auto-save: a new thread with a body that is not sent becomes a concept.
+  // Held in refs so the debounce keys off the content alone, not the prop
+  // closures that change on every parent render.
+  const saveConceptRef = useRef(onSaveConcept)
+  saveConceptRef.current = onSaveConcept
+
+  useEffect(() => {
+    if (!saveConceptRef.current || !body.trim()) return
+
+    const timer = setTimeout(() => {
+      void saveConceptRef.current!({
+        accountId,
+        to: addressesOf(to),
+        cc: addressesOf(cc),
+        bcc: addressesOf(bcc),
+        subject: subject.trim(),
+        body,
+        attachments,
+      })
+        .then((result) => {
+          if (!result.error) setConceptSavedAt(new Date())
+        })
+        .catch(() => {})
+    }, CONCEPT_AUTOSAVE_DEBOUNCE_MS)
+
+    return () => clearTimeout(timer)
+  }, [accountId, to, cc, bcc, subject, body, attachments])
 
   const inputClass =
     'w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground'
@@ -215,19 +326,67 @@ export function Compose({
       return
     }
 
+    const input: ComposeInput = {
+      accountId,
+      to: toAddresses,
+      cc: ccAddresses,
+      bcc: bccAddresses,
+      subject: subject.trim(),
+      body,
+      attachments,
+    }
+
+    // "Send later": the message is scheduled instead of sent, and the concept
+    // is cleared because the thread is no longer unsent.
+    if (sendAt) {
+      const when = new Date(sendAt).getTime()
+      if (!Number.isFinite(when) || when <= Date.now()) {
+        setError('Pick a time in the future.')
+        return
+      }
+      if (!onSchedule) {
+        setError('Scheduling is not available right now.')
+        return
+      }
+
+      setBusy(true)
+      setError(null)
+      setNotice(null)
+      try {
+        const result = await onSchedule({ ...input, sendAt: when })
+        setError(result.error)
+        if (!result.error && result.scheduled) {
+          setNotice(
+            `Scheduled for ${new Date(result.scheduled.sendAt).toLocaleString()}.`,
+          )
+          setTo('')
+          setCc('')
+          setBcc('')
+          setSubject('')
+          setBody('')
+          setAttachments([])
+          setSendAt('')
+          setConceptSavedAt(null)
+          void onDeleteConcept?.(accountId)
+        }
+      } catch {
+        setError('Could not reach the server. Try again.')
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+
     setBusy(true)
     setError(null)
+    setNotice(null)
     try {
-      const result = await submit({
-        accountId,
-        to: toAddresses,
-        cc: ccAddresses,
-        bcc: bccAddresses,
-        subject: subject.trim(),
-        body,
-        attachments,
-      })
+      const result = await submit(input)
       setError(result.error)
+      if (!result.error) {
+        // Sent: the unsent concept for this mailbox is done.
+        void onDeleteConcept?.(accountId)
+      }
     } catch {
       setError('Could not reach the server. Try again.')
     } finally {
@@ -256,6 +415,137 @@ export function Compose({
           </a>
         </header>
       )}
+
+      {(concepts.length > 0 || scheduled.length > 0) &&
+      (onSaveConcept || onSchedule) ? (
+        <div
+          className={
+            embedded ? 'relative flex gap-2 pb-1' : 'relative mt-4 flex gap-2'
+          }
+        >
+          <button
+            type="button"
+            onClick={() =>
+              setPanel((current) =>
+                current === 'concepts' ? null : 'concepts',
+              )
+            }
+            className="rounded-md border border-border px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
+          >
+            Concepts ({concepts.length})
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setPanel((current) =>
+                current === 'scheduled' ? null : 'scheduled',
+              )
+            }
+            className="rounded-md border border-border px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
+          >
+            Scheduled ({scheduled.filter((s) => s.status === 'pending').length})
+          </button>
+
+          {panel === 'concepts' ? (
+            <div className="absolute left-0 top-full z-10 mt-1 w-72 rounded-md border border-border bg-card p-2 shadow-lg">
+              {concepts.length === 0 ? (
+                <p className="px-1 py-1 text-xs text-muted-foreground">
+                  No concepts yet — an unsent new thread is saved here
+                  automatically.
+                </p>
+              ) : (
+                <ul className="space-y-1">
+                  {concepts.map((concept) => (
+                    <li
+                      key={concept.id}
+                      className="flex items-center justify-between gap-2 rounded px-1 py-1 hover:bg-muted/50"
+                    >
+                      <button
+                        type="button"
+                        className="min-w-0 flex-1 text-left"
+                        onClick={() => {
+                          setAccountId(concept.accountId)
+                          setTo(concept.to.join(', '))
+                          setCc(concept.cc.join(', '))
+                          setBcc(concept.bcc.join(', '))
+                          if (concept.cc.length > 0) setShowCc(true)
+                          if (concept.bcc.length > 0) setShowBcc(true)
+                          setSubject(concept.subject)
+                          setBody(concept.body)
+                          setAttachments(concept.attachments)
+                          setPanel(null)
+                          setNotice('Concept restored.')
+                        }}
+                      >
+                        <span className="block truncate text-xs font-medium text-foreground">
+                          {concept.subject || 'No subject'}
+                        </span>
+                        <span className="block text-[11px] text-muted-foreground">
+                          {concept.accountId} ·{' '}
+                          {new Date(concept.updatedAt).toLocaleString()}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Delete concept"
+                        disabled={busy}
+                        onClick={() =>
+                          void onDeleteConcept?.(concept.accountId)
+                        }
+                        className="text-muted-foreground hover:text-destructive"
+                      >
+                        ×
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : null}
+
+          {panel === 'scheduled' ? (
+            <div className="absolute left-0 top-full z-10 mt-1 w-80 rounded-md border border-border bg-card p-2 shadow-lg">
+              {scheduled.length === 0 ? (
+                <p className="px-1 py-1 text-xs text-muted-foreground">
+                  Nothing scheduled — use “Send later” below the message.
+                </p>
+              ) : (
+                <ul className="space-y-1">
+                  {scheduled.map((entry) => (
+                    <li
+                      key={entry.id}
+                      className="flex items-center justify-between gap-2 rounded px-1 py-1 hover:bg-muted/50"
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xs font-medium text-foreground">
+                          {entry.subject || 'No subject'}
+                        </span>
+                        <span className="block text-[11px] text-muted-foreground">
+                          {entry.status === 'pending'
+                            ? `Sends ${new Date(entry.sendAt).toLocaleString()}`
+                            : entry.status === 'failed'
+                              ? `Failed: ${entry.error ?? 'unknown error'}`
+                              : entry.status}
+                        </span>
+                      </span>
+                      {entry.status === 'pending' && onCancelScheduled ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void onCancelScheduled(entry.id)}
+                          className="rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-destructive"
+                        >
+                          Cancel
+                        </button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       <form
         onSubmit={(event) => void onSubmit(event)}
@@ -383,7 +673,12 @@ export function Compose({
               <p className="mt-1 whitespace-pre-wrap">{style.greeting}</p>
             ) : null}
             <p className="mt-1 italic">…your message…</p>
-            {style.signature ? (
+            {style.signatureHtml ? (
+              <div
+                className="mt-1 [&_p]:my-0.5"
+                dangerouslySetInnerHTML={{ __html: style.signatureHtml }}
+              />
+            ) : style.signature ? (
               <p className="mt-1 whitespace-pre-wrap">{style.signature}</p>
             ) : null}
             <p className="mt-2">
@@ -438,6 +733,38 @@ export function Compose({
           </p>
         ) : null}
 
+        {notice ? (
+          <p
+            role="status"
+            className="rounded-md border border-border bg-muted/30 px-3 py-2 text-sm text-muted-foreground"
+          >
+            {notice}
+          </p>
+        ) : null}
+
+        {showSendAt && onSchedule ? (
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span className="w-12 shrink-0">Send at</span>
+            <input
+              type="datetime-local"
+              value={sendAt}
+              disabled={busy}
+              min={new Date(Date.now() + 60_000).toISOString().slice(0, 16)}
+              onChange={(event) => setSendAt(event.target.value)}
+              className={inputClass}
+            />
+            {sendAt ? (
+              <button
+                type="button"
+                onClick={() => setSendAt('')}
+                className="hover:text-foreground"
+              >
+                Clear
+              </button>
+            ) : null}
+          </label>
+        ) : null}
+
         <div className="flex items-center justify-between pt-2">
           <div className="flex items-center gap-3">
             <button
@@ -448,8 +775,23 @@ export function Compose({
             >
               {readingFiles ? 'Adding…' : 'Attach files'}
             </button>
+            {onSchedule ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSendAt((current) => !current)
+                  setSendAt('')
+                }}
+                disabled={busy}
+                className="text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+              >
+                {sendAt ? 'Sending later…' : 'Send later'}
+              </button>
+            ) : null}
             <span className="text-xs text-muted-foreground">
-              Ctrl+Enter to send
+              {conceptSavedAt
+                ? `Concept saved ${conceptSavedAt.toLocaleTimeString()}`
+                : 'Ctrl+Enter to send'}
             </span>
           </div>
           <button
@@ -457,7 +799,13 @@ export function Compose({
             disabled={busy || readingFiles}
             className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
           >
-            {busy ? 'Sending…' : 'Send'}
+            {busy
+              ? sendAt
+                ? 'Scheduling…'
+                : 'Sending…'
+              : sendAt
+                ? 'Schedule'
+                : 'Send'}
           </button>
         </div>
       </form>

@@ -15,7 +15,11 @@ import { and, eq } from 'drizzle-orm'
 import { db } from '#/db/index.ts'
 import { replyStyles, senderProfiles } from '#/db/schema.ts'
 import { withWriteLock } from '#/lib/db/write-lock.ts'
-import { REPLY_STYLE_LIMITS } from '#/lib/reply-style-limits.ts'
+import { sanitizeSignatureForSave } from '#/lib/mail/signature.ts'
+import {
+  REPLY_STYLE_LIMITS,
+  SIGNATURE_HTML_LIMIT,
+} from '#/lib/reply-style-limits.ts'
 
 export type ReplyStyleProfile = {
   id: string
@@ -126,10 +130,13 @@ export async function saveReplyStyle(
       `Keep the greeting to ${REPLY_STYLE_LIMITS.greeting} characters or fewer.`,
     )
   }
-  const signature = input.signature?.trim() || null
-  if (signature && signature.length > REPLY_STYLE_LIMITS.signature) {
+  // A signature may carry a small HTML subset (colour, bold, an image); it is
+  // sanitised here, at the store, so no caller can persist markup the send
+  // path would have to trust.
+  const signature = sanitizeSignatureForSave(input.signature)
+  if (input.signature && input.signature.length > SIGNATURE_HTML_LIMIT) {
     throw new ReplyStyleError(
-      `Keep the signature to ${REPLY_STYLE_LIMITS.signature} characters or fewer.`,
+      `Keep the signature to ${SIGNATURE_HTML_LIMIT} characters or fewer.`,
     )
   }
 

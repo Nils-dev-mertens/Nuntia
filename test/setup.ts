@@ -13,8 +13,16 @@
  */
 
 import { mkdtempSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+// `sanitize-html` is CommonJS and does `require('htmlparser2')`, but htmlparser2
+// ships an ESM build, and bun refuses that require once the ESM build has been
+// registered by an earlier `import`. Which test file the runner loads first is
+// not stable, so the CJS entry is pinned here, before any test module: both the
+// require inside sanitize-html and the ESM imports elsewhere then resolve.
+createRequire(import.meta.url)('htmlparser2')
 
 // A fresh file per run, never the checked-out `data/lumen.db`.
 const dir = mkdtempSync(join(tmpdir(), 'nuntia-test-'))
