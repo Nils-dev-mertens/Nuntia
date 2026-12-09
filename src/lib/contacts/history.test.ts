@@ -20,6 +20,8 @@ function conversation(
   providerThreadId: string,
   lastMessageAt: string,
   participants = [sender],
+  state: 'needs-action' | 'waiting-for-reply' | 'informational' | 'low-priority' = 'informational',
+  replyable = true,
 ) {
   return {
     id,
@@ -27,6 +29,8 @@ function conversation(
     providerThreadId,
     subject: `Subject ${providerThreadId}`,
     participants,
+    state,
+    replyable,
     lastMessageAt: new Date(lastMessageAt),
   }
 }
@@ -232,16 +236,22 @@ describe('listContactActivity', () => {
       .insert(conversations)
       .values([
         conversation('conversation-older', 'thread-older', '2024-01-01'),
-        conversation('conversation-newer', 'thread-newer', '2024-02-01', [
-          sender,
-          { name: 'Me', email: ACCOUNT },
-        ]),
+        conversation(
+          'conversation-newer',
+          'thread-newer',
+          '2024-02-01',
+          [sender, { name: 'Me', email: ACCOUNT }],
+          'needs-action',
+          false,
+        ),
       ])
 
     const activity = await listContactActivity(OWNER)
     expect(activity.get(CONTACT)).toEqual({
       subject: 'Subject thread-newer',
       lastMessageAt: new Date('2024-02-01').toISOString(),
+      state: 'needs-action',
+      replyable: false,
     })
     // The owner is a participant too; the map is by address, not by side.
     expect(activity.get(ACCOUNT)?.subject).toBe('Subject thread-newer')

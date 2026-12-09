@@ -16,12 +16,29 @@ import {
   useNavigate,
   useRouter,
 } from '@tanstack/react-router'
-import { ChevronRight, Plus, Search, X } from 'lucide-react'
+import {
+  AlertTriangle,
+  ArrowRight,
+  ChevronRight,
+  Clock,
+  MailX,
+  Plus,
+  Search,
+  Users,
+  X,
+} from 'lucide-react'
 
 import { AppShell } from '#/components/app-shell.tsx'
 import { ContactNav } from '#/components/contact-nav.tsx'
 import { createContactAction } from '#/lib/contacts/actions.ts'
 import { fetchContactDirectory } from '#/lib/contacts/directory.ts'
+import type { ContactView } from '#/lib/contacts/views.ts'
+import {
+  contactMatchesView,
+  tagColor,
+  VIEW_LABELS,
+  VIEW_ORDER,
+} from '#/lib/contacts/views.ts'
 import { cn } from '#/lib/utils'
 
 export const Route = createFileRoute('/contacts/')({
@@ -53,6 +70,22 @@ function formatDate(iso: string): string {
     day: 'numeric',
     year: 'numeric',
   }).format(new Date(iso))
+}
+
+const VIEW_ICONS: Record<ContactView, typeof Users> = {
+  all: Users,
+  recent: Clock,
+  'needs-follow-up': AlertTriangle,
+  'no-reply': MailX,
+}
+
+/** The uppercase micro-label a rail section starts with. */
+function railLabel(text: string) {
+  return (
+    <span className="px-2 pt-1 text-[10px] font-semibold tracking-[0.12em] text-muted-foreground/70 uppercase">
+      {text}
+    </span>
+  )
 }
 
 /**
@@ -239,6 +272,8 @@ function ContactsPage() {
   const [activeTag, setActiveTag] = useState<string | null>(null)
   /** The organisation domain being filtered on, or null for all of them. */
   const [activeOrg, setActiveOrg] = useState<string | null>(null)
+  /** The smart view the collections rail has selected. */
+  const [view, setView] = useState<ContactView>('all')
   const [dialogOpen, setDialogOpen] = useState(false)
   const deferredQuery = useDeferredValue(query)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -269,7 +304,10 @@ function ContactsPage() {
 
   const needle = deferredQuery.trim().toLowerCase()
   const filtering =
-    needle.length > 0 || activeTag !== null || activeOrg !== null
+    needle.length > 0 ||
+    activeTag !== null ||
+    activeOrg !== null ||
+    view !== 'all'
 
   // Filtered in the browser on purpose: the directory is already one read of at
   // most a thousand people, and a search that waited for a round trip would be
@@ -277,6 +315,9 @@ function ContactsPage() {
   const contacts = useMemo(
     () =>
       data.contacts.filter((contact) => {
+        if (view !== 'all' && !contactMatchesView(contact, view)) {
+          return false
+        }
         if (activeOrg && contact.organization?.domain !== activeOrg) {
           return false
         }
@@ -298,64 +339,258 @@ function ContactsPage() {
           ...contact.tags,
         ].some((value) => value?.toLowerCase().includes(needle))
       }),
-    [data.contacts, needle, activeTag, activeOrg],
+    [data.contacts, needle, activeTag, activeOrg, view],
   )
 
-  const allTags = useMemo(
-    () =>
-      [...new Set(data.contacts.flatMap((contact) => contact.tags))].sort(
-        (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }),
-      ),
-    [data.contacts],
-  )
-
-  /** One entry per organisation domain, named after the domain's own label. */
-  const allOrganizations = useMemo(() => {
-    const byDomain = new Map<string, string>()
+  /** Live count per smart view, for the rail's badges and the follow-up card. */
+  const viewCounts = useMemo(() => {
+    const counts = {
+      all: data.contacts.length,
+      recent: 0,
+      'needs-follow-up': 0,
+      'no-reply': 0,
+    } as Record<ContactView, number>
     for (const contact of data.contacts) {
-      if (contact.organization) {
-        byDomain.set(contact.organization.domain, contact.organization.name)
+      for (const option of VIEW_ORDER) {
+        if (option !== 'all' && contactMatchesView(contact, option)) {
+          counts[option] += 1
+        }
       }
     }
-    return [...byDomain].sort((a, b) =>
-      a[1].localeCompare(b[1], undefined, { sensitivity: 'base' }),
+    return counts
+  }, [data.contacts])
+
+  /** One entry per tag, with how many contacts carry it. */
+  const tagCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const contact of data.contacts) {
+      for (const tag of contact.tags) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1)
+      }
+    }
+    return new Map(
+      [...counts].sort((a, b) =>
+        a[0].localeCompare(b[0], undefined, { sensitivity: 'base' }),
+      ),
     )
   }, [data.contacts])
+
+  const allTags = useMemo(() => [...tagCounts.keys()], [tagCounts])
+
+  /**
+   * One entry per organisation domain, named after the domain's own label,
+   * with how many contacts belong to it.
+   */
+  const allOrganizations = useMemo(() => {
+    const byDomain = new Map<string, { name: string; count: number }>()
+    for (const contact of data.contacts) {
+      if (!contact.organization) continue
+      const existing = byDomain.get(contact.organization.domain)
+      byDomain.set(contact.organization.domain, {
+        name: contact.organization.name,
+        count: (existing?.count ?? 0) + 1,
+      })
+    }
+    return [...byDomain].sort((a, b) =>
+      a[1].name.localeCompare(b[1].name, undefined, { sensitivity: 'base' }),
+    )
+  }, [data.contacts])
+
+  const companyCount = allOrganizations.length
 
   function clearFilters() {
     setQuery('')
     setActiveTag(null)
     setActiveOrg(null)
+    setView('all')
   }
+
+  const followUpCount = viewCounts['needs-follow-up']
 
   return (
     <AppShell accounts={data.accounts} nav={<ContactNav active="index" />}>
-      <div className="mx-auto w-full max-w-4xl px-4 py-6 sm:px-6 sm:py-8">
-        <header>
-          <h1 className="text-2xl font-bold">Contacts</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {filtering ? (
-              <>
-                {contacts.length} of {data.contacts.length}{' '}
-                {data.contacts.length === 1 ? 'person' : 'people'} match.{' '}
+      <div className="mx-auto flex w-full max-w-6xl gap-6 px-4 py-6 sm:px-6 sm:py-8">
+        {/** The collections rail: hidden on small screens, where the chip rows below carry the same filters. */}
+        <aside className="hidden w-60 shrink-0 flex-col gap-3 lg:flex">
+          <div className="rounded-lg border border-border bg-card py-1">
+            {railLabel('Smart views')}
+            {VIEW_ORDER.map((option) => {
+              const Icon = VIEW_ICONS[option]
+              const active = view === option
+              return (
                 <button
+                  key={option}
                   type="button"
-                  onClick={clearFilters}
-                  className="font-medium text-primary hover:underline"
+                  aria-pressed={active}
+                  onClick={() => setView(option)}
+                  className={cn(
+                    'flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] transition-colors',
+                    active
+                      ? 'bg-primary/15 font-medium text-primary'
+                      : 'text-muted-foreground hover:bg-muted/40 hover:text-foreground',
+                  )}
                 >
-                  Clear
+                  <Icon aria-hidden="true" className="size-3.5 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">
+                    {VIEW_LABELS[option]}
+                  </span>
+                  <span className="shrink-0 text-[11px] tabular-nums">
+                    {viewCounts[option]}
+                  </span>
                 </button>
-              </>
-            ) : (
-              <>
-                {data.contacts.length}{' '}
-                {data.contacts.length === 1 ? 'person' : 'people'} you have
-                corresponded with, and what the app understands about each
-                relationship.
-              </>
-            )}
-          </p>
-        </header>
+              )
+            })}
+
+            <div
+              role="separator"
+              className="mx-2 my-1 border-t border-border"
+            />
+
+            {railLabel('Tags')}
+            {allTags.map((tag) => {
+              const active =
+                activeTag !== null &&
+                activeTag.toLowerCase() === tag.toLowerCase()
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setActiveTag(active ? null : tag)}
+                  className={cn(
+                    'flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] transition-colors',
+                    active
+                      ? 'bg-primary/15 font-medium text-primary'
+                      : 'text-muted-foreground hover:bg-muted/40 hover:text-foreground',
+                  )}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: tagColor(tag) }}
+                  />
+                  <span className="min-w-0 flex-1 truncate">{tag}</span>
+                  <span className="shrink-0 text-[11px] tabular-nums">
+                    {tagCounts.get(tag) ?? 0}
+                  </span>
+                </button>
+              )
+            })}
+            {allTags.length === 0 ? (
+              <p className="px-3 pb-1 text-[11px] text-muted-foreground">
+                No tags yet — add one on a person.
+              </p>
+            ) : null}
+            <Link
+              to="/contacts/tags"
+              className="block px-3 pb-1 pt-0.5 text-[10px] font-semibold tracking-[0.12em] text-muted-foreground uppercase transition-colors hover:text-foreground"
+            >
+              Manage tags
+            </Link>
+
+            <div
+              role="separator"
+              className="mx-2 my-1 border-t border-border"
+            />
+
+            {railLabel('Companies')}
+            {allOrganizations.map(([domain, org]) => {
+              const active = activeOrg === domain
+              return (
+                <button
+                  key={domain}
+                  type="button"
+                  aria-pressed={active}
+                  title={domain}
+                  onClick={() => setActiveOrg(active ? null : domain)}
+                  className={cn(
+                    'flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] transition-colors',
+                    active
+                      ? 'bg-primary/15 font-medium text-primary'
+                      : 'text-muted-foreground hover:bg-muted/40 hover:text-foreground',
+                  )}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="flex size-5 shrink-0 items-center justify-center rounded bg-primary/15 text-[9px] font-semibold text-primary"
+                  >
+                    {initialsOf(org.name, domain)}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{org.name}</span>
+                  <span className="shrink-0 text-[11px] tabular-nums">
+                    {org.count}
+                  </span>
+                </button>
+              )
+            })}
+            {allOrganizations.length === 0 ? (
+              <p className="px-3 pb-1 text-[11px] text-muted-foreground">
+                No company addresses yet.
+              </p>
+            ) : null}
+            <Link
+              to="/contacts/organisations"
+              className="block px-3 pb-1 pt-0.5 text-[10px] font-semibold tracking-[0.12em] text-muted-foreground uppercase transition-colors hover:text-foreground"
+            >
+              View all
+            </Link>
+          </div>
+
+          {followUpCount > 0 ? (
+            <div className="rounded-lg border border-border bg-muted/40 p-3">
+              <div className="flex items-center gap-1.5 text-warning">
+                <AlertTriangle
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0"
+                />
+                <span className="text-[10px] font-semibold tracking-[0.12em] uppercase">
+                  Follow-up queue
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs text-muted-foreground">
+                {followUpCount}{' '}
+                {followUpCount === 1 ? 'contact is' : 'contacts are'} waiting
+                on a reply from you.
+              </p>
+              <button
+                type="button"
+                onClick={() => setView('needs-follow-up')}
+                className="mt-2 inline-flex w-full items-center justify-center gap-1 rounded-md bg-primary px-2 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+              >
+                Review queue
+                <ArrowRight aria-hidden="true" className="size-3" />
+              </button>
+            </div>
+          ) : null}
+        </aside>
+
+        <div className="min-w-0 flex-1">
+          <header>
+            <h1 className="text-2xl font-bold">Contacts</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {filtering ? (
+                <>
+                  {contacts.length} of {data.contacts.length}{' '}
+                  {data.contacts.length === 1 ? 'person' : 'people'} match.{' '}
+                  <button
+                    type="button"
+                    onClick={clearFilters}
+                    className="font-medium text-primary hover:underline"
+                  >
+                    Clear
+                  </button>
+                </>
+              ) : (
+                <>
+                  {data.contacts.length}{' '}
+                  {data.contacts.length === 1 ? 'person' : 'people'} across{' '}
+                  {companyCount}{' '}
+                  {companyCount === 1 ? 'company' : 'companies'} ·{' '}
+                  {followUpCount} need follow-up
+                </>
+              )}
+            </p>
+          </header>
 
         <div className="mt-5 flex items-center gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-card px-3 focus-within:ring-2 focus-within:ring-ring">
@@ -403,7 +638,7 @@ function ContactsPage() {
           </button>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+        <div className="mt-3 flex flex-wrap items-center gap-1.5 lg:hidden">
           <span className="text-[10px] font-semibold tracking-[0.12em] text-muted-foreground/70 uppercase">
             Tags
           </span>
@@ -437,11 +672,11 @@ function ContactsPage() {
           </Link>
         </div>
 
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 lg:hidden">
           <span className="text-[10px] font-semibold tracking-[0.12em] text-muted-foreground/70 uppercase">
             Organisations
           </span>
-          {allOrganizations.map(([domain, name]) => (
+          {allOrganizations.map(([domain, org]) => (
             <button
               key={domain}
               type="button"
@@ -455,7 +690,7 @@ function ContactsPage() {
                   : 'border-border text-muted-foreground hover:bg-muted/40 hover:text-foreground',
               )}
             >
-              {name}
+              {org.name}
             </button>
           ))}
           {allOrganizations.length === 0 ? (
@@ -564,12 +799,13 @@ function ContactsPage() {
           </ul>
         )}
 
-        {dialogOpen ? (
-          <NewContactDialog
-            vocabulary={allTags}
-            onClose={() => setDialogOpen(false)}
-          />
-        ) : null}
+          {dialogOpen ? (
+            <NewContactDialog
+              vocabulary={allTags}
+              onClose={() => setDialogOpen(false)}
+            />
+          ) : null}
+        </div>
       </div>
     </AppShell>
   )

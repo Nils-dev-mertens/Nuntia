@@ -16,7 +16,7 @@ import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 
 import { db } from '#/db/index.ts'
 import { conversations, messages } from '#/db/schema.ts'
-import type { ConversationState } from '#/db/schema.ts'
+import type { ConversationState } from '#/lib/conversation-state.ts'
 import { listAccounts } from '#/lib/auth/accounts.ts'
 
 import { normaliseContactEmail } from './matching.ts'
@@ -134,6 +134,8 @@ export type ContactActivity = {
   subject: string
   /** ISO string, because this crosses the server-function boundary. */
   lastMessageAt: string
+  state: ConversationState
+  replyable: boolean
 }
 
 /**
@@ -142,7 +144,9 @@ export type ContactActivity = {
  * The directory draws a latest-thread line per row, and asking per contact
  * would be one query per person. Reading the conversation rows newest-first and
  * keeping the first sighting of each participant gives the same answer in one
- * pass without touching message bodies.
+ * pass without touching message bodies. The thread's state and replyability
+ * ride along so the directory can group contacts into follow-up and no-reply
+ * views without a second read.
  */
 export async function listContactActivity(
   userId: string,
@@ -154,6 +158,8 @@ export async function listContactActivity(
     .select({
       subject: conversations.subject,
       lastMessageAt: conversations.lastMessageAt,
+      state: conversations.state,
+      replyable: conversations.replyable,
       participants: conversations.participants,
     })
     .from(conversations)
@@ -173,6 +179,8 @@ export async function listContactActivity(
       activity.set(email, {
         subject: row.subject,
         lastMessageAt: row.lastMessageAt.toISOString(),
+        state: row.state,
+        replyable: row.replyable,
       })
     }
   }
