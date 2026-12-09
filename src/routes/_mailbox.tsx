@@ -25,6 +25,7 @@ import { X } from 'lucide-react'
 import { AppShell } from '#/components/app-shell.tsx'
 import type { ShellSection } from '#/components/app-shell.tsx'
 import { ComposeOverlay } from '#/components/compose-overlay.tsx'
+import { DraftsList } from '#/components/drafts-list.tsx'
 import type { ConceptDraft, ScheduledSend } from '#/components/compose.tsx'
 import { QuestionsOverlay } from '#/components/questions-overlay.tsx'
 import { Inbox } from '#/components/inbox'
@@ -39,6 +40,7 @@ import {
   scheduleMessageAction,
   sendMessageAction,
 } from '#/lib/mailbox/compose-actions.ts'
+import { fetchDrafts } from '#/lib/mailbox/drafts-actions.ts'
 import { dispatchDueScheduledSends } from '#/lib/mailbox/scheduler.ts'
 import { getSession } from '#/lib/auth/index.ts'
 import { isMicrosoftConfigured } from '#/lib/auth/microsoft.ts'
@@ -729,9 +731,10 @@ export const Route = createFileRoute('/_mailbox')({
   // Signed out is a redirect rather than a branch the inbox renders: without a
   // user there is nobody whose mail this page could possibly show.
   loader: async () => {
-    const [payload, prompts] = await Promise.all([
+    const [payload, prompts, draftsData] = await Promise.all([
       fetchInbox(),
       fetchFormPrompt(),
+      fetchDrafts(),
     ])
 
     if (!payload.signedIn) throw redirect({ to: '/sign-in' })
@@ -740,13 +743,18 @@ export const Route = createFileRoute('/_mailbox')({
       ...payload,
       formPrompt: prompts.signedIn ? prompts.promoted : null,
       openFormCount: prompts.signedIn ? prompts.count : 0,
+      // The full concepts list backs the inbox's drafts section; the
+      // sidebar's Drafts row counts it.
+      drafts: draftsData.signedIn ? draftsData.drafts : [],
+      draftCount: draftsData.signedIn ? draftsData.drafts.length : 0,
     }
   },
   component: Home,
 })
 
 function Home() {
-  const { formPrompt, openFormCount, ...payload } = Route.useLoaderData()
+  const { formPrompt, openFormCount, draftCount, drafts, ...payload } =
+    Route.useLoaderData()
   const router = useRouter()
   // The thread route renders beside the list instead of replacing it, so the
   // layout has to know whether one is open — a mailbox URL means yes. Reading it
@@ -880,6 +888,7 @@ function Home() {
       sections={sections}
       doneCount={payload.doneCount}
       folderCounts={payload.folderCounts}
+      draftCount={draftCount}
       activeSection={section}
       onSelectSection={setSection}
       accounts={payload.accounts}
@@ -897,98 +906,102 @@ function Home() {
             threadOpen && 'hidden md:block md:w-[404px] md:flex-none',
           )}
         >
-          <Inbox
-            payload={payload}
-            embedded
-            section={section}
-            folderView={folderView}
-            onSectionChange={setSection}
-            onCompose={() => setComposeOpen(true)}
-            hidePreview={threadOpen}
-            formPrompt={formPrompt}
-            openFormCount={openFormCount}
-            onResync={async () => {
-              const result = await resyncInbox()
-              // The action has already written whatever it could, so a refresh is
-              // what makes the list reflect it.
-              if (!result.error) await router.invalidate()
-              return result
-            }}
-            onOpenQuestions={(formId) => {
-              setQuestionFormId(formId ?? null)
-              setQuestionsOpen(true)
-            }}
-            onDismissForm={async (formId) => {
-              const result = await dismissFormPrompt({ data: { formId } })
-              if (!result.error) await router.invalidate()
-              return result
-            }}
-            onSearch={(query) => searchInbox({ data: { query } })}
-            onPreview={(providerThreadId) =>
-              fetchPreview({ data: { providerThreadId } })
-            }
-            onSetDone={async (providerThreadId, done) => {
-              const result = await setDoneAction({
-                data: { providerThreadId, done },
-              })
-              if (!result.error) await router.invalidate()
-              return result
-            }}
-            onSetState={async (providerThreadId, state) => {
-              const result = await setStateOverrideAction({
-                data: { providerThreadId, state },
-              })
-              if (!result.error) await router.invalidate()
-              return result
-            }}
-            onSetDoneMany={async (providerThreadIds, done) => {
-              const result = await setDoneBatchAction({
-                data: { providerThreadIds, done },
-              })
-              if (!result.error) await router.invalidate()
-              return result
-            }}
-            onSetStateMany={async (providerThreadIds, state) => {
-              const result = await setStateBatchAction({
-                data: { providerThreadIds, state },
-              })
-              if (!result.error) await router.invalidate()
-              return result
-            }}
-            onSetUnread={async (providerThreadIds, unread) => {
-              const result = await setUnreadAction({
-                data: { providerThreadIds, unread },
-              })
-              if (!result.error) await router.invalidate()
-              return result
-            }}
-            onSetFolder={async (providerThreadIds, folder) => {
-              const result = await setFolderAction({
-                data: { providerThreadIds, folder },
-              })
-              if (!result.error) await router.invalidate()
-              return result
-            }}
-            onDeleteForever={async (providerThreadIds) => {
-              const result = await deleteForeverAction({
-                data: { providerThreadIds },
-              })
-              if (!result.error) await router.invalidate()
-              return result
-            }}
-            onSetOrganizationGroup={async (providerThreadIds, groupId) => {
-              const result = await setOrganizationGroupAction({
-                data: { providerThreadIds, groupId },
-              })
-              if (!result.error) await router.invalidate()
-              return result
-            }}
-            onReorderSections={async (order) => {
-              const result = await saveInboxOrderAction({ data: { order } })
-              if (!result.error) await router.invalidate()
-              return result
-            }}
-          />
+          {section === 'drafts' ? (
+            <DraftsList drafts={drafts} />
+          ) : (
+            <Inbox
+              payload={payload}
+              embedded
+              section={section}
+              folderView={folderView}
+              onSectionChange={setSection}
+              onCompose={() => setComposeOpen(true)}
+              hidePreview={threadOpen}
+              formPrompt={formPrompt}
+              openFormCount={openFormCount}
+              onResync={async () => {
+                const result = await resyncInbox()
+                // The action has already written whatever it could, so a refresh is
+                // what makes the list reflect it.
+                if (!result.error) await router.invalidate()
+                return result
+              }}
+              onOpenQuestions={(formId) => {
+                setQuestionFormId(formId ?? null)
+                setQuestionsOpen(true)
+              }}
+              onDismissForm={async (formId) => {
+                const result = await dismissFormPrompt({ data: { formId } })
+                if (!result.error) await router.invalidate()
+                return result
+              }}
+              onSearch={(query) => searchInbox({ data: { query } })}
+              onPreview={(providerThreadId) =>
+                fetchPreview({ data: { providerThreadId } })
+              }
+              onSetDone={async (providerThreadId, done) => {
+                const result = await setDoneAction({
+                  data: { providerThreadId, done },
+                })
+                if (!result.error) await router.invalidate()
+                return result
+              }}
+              onSetState={async (providerThreadId, state) => {
+                const result = await setStateOverrideAction({
+                  data: { providerThreadId, state },
+                })
+                if (!result.error) await router.invalidate()
+                return result
+              }}
+              onSetDoneMany={async (providerThreadIds, done) => {
+                const result = await setDoneBatchAction({
+                  data: { providerThreadIds, done },
+                })
+                if (!result.error) await router.invalidate()
+                return result
+              }}
+              onSetStateMany={async (providerThreadIds, state) => {
+                const result = await setStateBatchAction({
+                  data: { providerThreadIds, state },
+                })
+                if (!result.error) await router.invalidate()
+                return result
+              }}
+              onSetUnread={async (providerThreadIds, unread) => {
+                const result = await setUnreadAction({
+                  data: { providerThreadIds, unread },
+                })
+                if (!result.error) await router.invalidate()
+                return result
+              }}
+              onSetFolder={async (providerThreadIds, folder) => {
+                const result = await setFolderAction({
+                  data: { providerThreadIds, folder },
+                })
+                if (!result.error) await router.invalidate()
+                return result
+              }}
+              onDeleteForever={async (providerThreadIds) => {
+                const result = await deleteForeverAction({
+                  data: { providerThreadIds },
+                })
+                if (!result.error) await router.invalidate()
+                return result
+              }}
+              onSetOrganizationGroup={async (providerThreadIds, groupId) => {
+                const result = await setOrganizationGroupAction({
+                  data: { providerThreadIds, groupId },
+                })
+                if (!result.error) await router.invalidate()
+                return result
+              }}
+              onReorderSections={async (order) => {
+                const result = await saveInboxOrderAction({ data: { order } })
+                if (!result.error) await router.invalidate()
+                return result
+              }}
+            />
+          )}
         </div>
 
         {threadOpen ? (

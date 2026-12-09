@@ -12,6 +12,7 @@
 import { createServerFn } from '@tanstack/react-start'
 
 import { getSession, listAccounts } from '#/lib/auth/index.ts'
+import type { ConversationState } from '#/lib/conversation-state.ts'
 import { listContactContexts } from './context.ts'
 import { contactContextDescription } from './description.ts'
 import { listContactActivity } from './history.ts'
@@ -32,6 +33,10 @@ export type ContactDirectoryItem = {
   latestThreadSubject: string | null
   /** ISO string of that thread's last message. */
   lastInteractionAt: string | null
+  /** State of that newest thread, or null when only a note exists. */
+  latestThreadState: ConversationState | null
+  /** Whether that newest thread can be replied to, or null as above. */
+  latestThreadReplyable: boolean | null
   /** The user's own tags for this person, in display order. */
   tags: string[]
   /**
@@ -85,6 +90,8 @@ export const fetchContactDirectory = createServerFn({ method: 'GET' }).handler(
         importance: null,
         latestThreadSubject: null,
         lastInteractionAt: null,
+        latestThreadState: null,
+        latestThreadReplyable: null,
         tags: tagsByEmail.get(email) ?? [],
         organization: contactOrganization(email),
       })
@@ -101,6 +108,8 @@ export const fetchContactDirectory = createServerFn({ method: 'GET' }).handler(
         importance: context.importance,
         latestThreadSubject: null,
         lastInteractionAt: null,
+        latestThreadState: null,
+        latestThreadReplyable: null,
         tags: tagsByEmail.get(context.email) ?? existing?.tags ?? [],
         organization:
           existing?.organization ?? contactOrganization(context.email),
@@ -113,6 +122,8 @@ export const fetchContactDirectory = createServerFn({ method: 'GET' }).handler(
       const latest = activity.get(contact.email)
       contact.latestThreadSubject = latest?.subject ?? null
       contact.lastInteractionAt = latest?.lastMessageAt ?? null
+      contact.latestThreadState = latest?.state ?? null
+      contact.latestThreadReplyable = latest?.replyable ?? null
     }
 
     const contacts = [...byEmail.values()].sort((a, b) =>

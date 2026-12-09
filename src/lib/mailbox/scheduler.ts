@@ -23,6 +23,7 @@ import { scheduledSends } from '#/db/schema.ts'
 import type { ScheduledSendStatus } from '#/db/schema.ts'
 import { assertOwnedAccount } from '#/lib/auth/accounts.ts'
 import { withWriteLock } from '#/lib/db/write-lock.ts'
+import { formatRecipient } from '#/lib/mail/address.ts'
 
 import type { AttachmentUpload } from './attachment-uploads.ts'
 import { decodeAttachmentUploads } from './attachment-uploads.ts'
@@ -168,9 +169,11 @@ export async function scheduleMessage(
       id,
       userId: input.userId,
       accountId,
-      to: JSON.stringify(to),
-      cc: JSON.stringify(cc),
-      bcc: JSON.stringify(bcc),
+      // Stored as the same string entries the composer holds, name included;
+      // the dispatch parses them again through the shared parser on the way out.
+      to: JSON.stringify(to.map(formatRecipient)),
+      cc: JSON.stringify(cc.map(formatRecipient)),
+      bcc: JSON.stringify(bcc.map(formatRecipient)),
       subject,
       body,
       attachments: JSON.stringify(attachments),

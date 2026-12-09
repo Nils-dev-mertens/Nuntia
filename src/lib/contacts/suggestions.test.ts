@@ -19,8 +19,11 @@ process.env.TOKEN_ENCRYPTION_KEY = 'ab'.repeat(32)
 
 const { db, initDatabase } = await import('#/db/index.ts')
 const { accounts, contacts, users } = await import('#/db/schema.ts')
-const { listContactSuggestions, recordContactedAddresses } =
-  await import('./index.ts')
+const {
+  listContactSuggestions,
+  recordContactedAddresses,
+  recordContactedRecipients,
+} = await import('./index.ts')
 const { matchContactSuggestions } = await import('./matching.ts')
 const { migrate } = await import('drizzle-orm/libsql/migrator')
 
@@ -165,5 +168,19 @@ describe('listContactSuggestions', () => {
 
     expect(await listContactSuggestions([ALICE], [], 3)).toHaveLength(3)
     expect(await listContactSuggestions([], [])).toEqual([])
+  })
+})
+
+describe('recordContactedRecipients', () => {
+  test('keeps the first name when the same address repeats nameless', async () => {
+    await recordContactedRecipients(ALICE, [
+      { email: 'alex@example.com', name: 'Alex' },
+      { email: 'ALEX@example.com', name: null },
+    ])
+
+    const rows = await db.select().from(contacts)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.email).toBe('alex@example.com')
+    expect(rows[0]?.name).toBe('Alex')
   })
 })

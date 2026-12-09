@@ -312,6 +312,42 @@ describe('Graph sendReply', () => {
   })
 })
 
+describe('Graph sendNewMessage', () => {
+  test('sends a named recipient as Graph name plus address', async () => {
+    const { fetchImpl, calls } = fakeFetch((url) => {
+      if (url.endsWith('/me/sendMail')) {
+        return new Response(null, { status: 202 })
+      }
+      throw new Error(`unexpected request: ${url}`)
+    })
+
+    const result = await client(fetchImpl).sendNewMessage?.({
+      subject: 'Hello',
+      to: [
+        { email: 'info@example.com', name: 'Info Desk' },
+        { email: 'bob@example.com', name: null },
+      ],
+      cc: [],
+      bcc: [],
+      text: 'Hi',
+      html: '<p>Hi</p>',
+      attachments: [],
+    })
+
+    expect(result).toEqual({ id: '', threadId: null, labelIds: [] })
+
+    const send = calls.find((call) => call.url.endsWith('/me/sendMail'))
+    expect(send?.body).toMatchObject({
+      message: {
+        toRecipients: [
+          { emailAddress: { address: 'info@example.com', name: 'Info Desk' } },
+          { emailAddress: { address: 'bob@example.com' } },
+        ],
+      },
+    })
+  })
+})
+
 describe('Graph error handling', () => {
   test('a 401 is an auth failure the UI can offer a reconnect for', async () => {
     const { fetchImpl } = fakeFetch(() => json(401, { error: 'expired' }))

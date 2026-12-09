@@ -26,6 +26,14 @@ export type ContactContextFields = Omit<
   'email' | 'summary' | 'sources'
 >
 export type ContactContextTextFields = Omit<ContactContextFields, 'importance'>
+
+/** The four free-text notes; `summary` stays derived and unclaimed here. */
+const TEXT_FIELDS = [
+  'roleCompany',
+  'relationship',
+  'topics',
+  'currentWork',
+] as const
 export type ContactDecisionContext = ContactContextFields & {
   /** Absent on callers that only build the four notes. */
   summary?: string
@@ -188,23 +196,50 @@ export async function listContactContexts(
   return rows.map(toContactContext)
 }
 
+/**
+ * Persist the notes for one correspondent.
+ *
+ * `source` records provenance for the non-empty text fields: pass `'user'`
+ * when the values are the user's own words, so a later automatic refresh never
+ * overwrites them. Without it the stored sources are left exactly as they are.
+ */
 export async function saveContactContext(
   userId: string,
   email: string,
   input: ContactContextFields,
+  source?: 'auto' | 'user',
 ): Promise<ContactContext | null> {
   const owner = userId.trim().toLowerCase()
   const address = normaliseContactEmail(email)
   const fields = normaliseContactContextFields(input)
   if (!owner || !address || !fields) return null
 
-  const values = {
+  const values: {
+    roleCompany: string | null
+    relationship: string | null
+    topics: string | null
+    currentWork: string | null
+    importance: number | null
+    updatedAt: Date
+    sources?: ContactContextSources
+  } = {
     roleCompany: fields.roleCompany || null,
     relationship: fields.relationship || null,
     topics: fields.topics || null,
     currentWork: fields.currentWork || null,
     importance: fields.importance,
     updatedAt: new Date(),
+  }
+
+  if (source) {
+    // Provenance is per field: claim only the ones actually written, and keep
+    // whatever the row already claimed for the rest.
+    const existing = await getContactContext(owner, address)
+    const sources: ContactContextSources = { ...(existing?.sources ?? {}) }
+    for (const field of TEXT_FIELDS) {
+      if (fields[field]) sources[field] = source
+    }
+    values.sources = sources
   }
   const empty =
     fields.importance === null &&
