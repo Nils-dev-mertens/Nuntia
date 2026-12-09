@@ -22,11 +22,14 @@ import {
   redirect,
   useRouter,
 } from '@tanstack/react-router'
-import { Plus, X } from 'lucide-react'
+import { MessageSquare, Plus, X } from 'lucide-react'
 
 import { AppShell } from '#/components/app-shell.tsx'
 import { ContactNav } from '#/components/contact-nav.tsx'
 import { getSession, listAccounts } from '#/lib/auth/index.ts'
+import {
+  updateContactNameAction,
+} from '#/lib/contacts/actions.ts'
 import { getContactContext } from '#/lib/contacts/context.ts'
 import type { ContactContext } from '#/lib/contacts/context.ts'
 import { contactContextDescription } from '#/lib/contacts/description.ts'
@@ -34,18 +37,27 @@ import {
   contactNamesFor,
   listContactSuggestions,
 } from '#/lib/contacts/index.ts'
-import { listContactThreads } from '#/lib/contacts/history.ts'
+import { listContactThreads, relationshipStatsFromThreads } from '#/lib/contacts/history.ts'
 import type { ContactThread } from '#/lib/contacts/history.ts'
 import { normaliseContactEmail } from '#/lib/contacts/matching.ts'
 import { contactOrganization } from '#/lib/contacts/organization.ts'
 import type { ContactOrganization } from '#/lib/contacts/organization.ts'
 import { getContactTags, setContactTag } from '#/lib/contacts/tags.ts'
+import { recipientDisplayName } from '#/lib/mail/address.ts'
 import { listStateLabels } from '#/lib/organization/store.ts'
 import type { StateLabels } from '#/lib/organization/labels.ts'
 import { STATE_META } from '#/lib/conversation-state'
 import { cn } from '#/lib/utils'
 
 type ConnectedAccount = { id: string; email: string }
+
+/** Relationship totals, with dates as ISO strings across the server boundary. */
+type RelationshipStats = {
+  firstContactAt: string | null
+  lastContactAt: string | null
+  threadCount: number
+  messageCount: number
+}
 
 type ContactPageData =
   | { signedIn: false }
@@ -63,6 +75,8 @@ type ContactPageData =
       organization: ContactOrganization | null
       /** Other known addresses at the same organisation. */
       colleagues: Array<{ email: string; name: string | null }>
+      /** How the user's mail relates to this address, in numbers. */
+      stats: RelationshipStats
       stateLabels: StateLabels
       accounts: ConnectedAccount[]
     }
@@ -113,6 +127,8 @@ const fetchContact = createServerFn({ method: 'GET' })
           : Promise.resolve([]),
       ])
 
+    const stats = relationshipStatsFromThreads(threads)
+
     return {
       signedIn: true,
       found: true,
@@ -123,6 +139,12 @@ const fetchContact = createServerFn({ method: 'GET' })
       tags,
       organization,
       colleagues,
+      stats: {
+        firstContactAt: stats.firstContactAt?.toISOString() ?? null,
+        lastContactAt: stats.lastContactAt?.toISOString() ?? null,
+        threadCount: stats.threadCount,
+        messageCount: stats.messageCount,
+      },
       stateLabels,
       accounts,
     }
@@ -296,6 +318,112 @@ function ContactTags({
   )
 }
 
+/**
+ * The display name, editable in place.
+ *
+ * The stored name is the user's own word once they type one, so saving here
+ * writes it on every mailbox's contact row and the directory shows the new
+ * spelling. An empty input clears the name back to the derived display; the
+ * placeholder is what would show instead, so a service address like
+ * `info@example.com` never suggests "info" as a name.
+ */
+function ContactNameEditor({
+  email,
+  name,
+}: {
+  email: string
+  name: string | null
+}) {
+  const router = useRouter()
+  const [value, setValue] = useState(name ?? '')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
+
+  async function save() {
+    if (pending) return
+    setPending(true)
+    setError(null)
+    setSaved(false)
+    try {
+      const result = await updateContactNameAction({
+        data: { email, name: value.trim() ? value : null },
+      })
+      if (result.error) {
+        setError(result.error)
+        return
+      }
+      setSaved(true)
+      // The directory and the composer suggestions read the same rows.
+      await router.invalidate()
+    } catch {
+      setError('Could not save the name.')
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <div>
+      <div className="flex items-center gap-2">
+        <input
+          value={value}
+          onChange={(event) => {
+            setValue(event.target.value)
+            setSaved(false)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              void save()
+            }
+          }}
+          placeholder={recipientDisplayName(email)}
+          aria-label="Contact name"
+          maxLength={200}
+          autoComplete="off"
+          className="min-w-0 flex-1 truncate rounded-md border border-border bg-transparent px-2 py-1 text-2xl font-bold text-foreground outline-none placeholder:text-muted-foreground/60 focus-visible:ring-2 focus-visible:ring-ring"
+        />
+        <button
+          type="button"
+          onClick={() => void save()}
+          disabled={pending}
+          className="shrink-0 rounded-md border border-border px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+        >
+          {pending ? 'Saving…' : 'Save'}
+        </button>
+      </div>
+      {error ? (
+        <p role="alert" className="mt-1 text-xs text-destructive">
+          {error}
+        </p>
+      ) : saved ? (
+        <p role="status" className="mt-1 text-xs text-muted-foreground">
+          Name saved.
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+/** One number in the relationship section. */
+function StatCard({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-md border border-border bg-muted/30 px-3 py-2">
+      <dt className="text-[10px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">
+        {label}
+      </dt>
+      <dd className="mt-0.5 truncate text-sm font-medium text-foreground">
+        {value}
+      </dd>
+    </div>
+  )
+}
+
+function formatDay(iso: string | null): string {
+  return iso ? new Date(iso).toLocaleDateString() : '—'
+}
+
 function ContactPage() {
   const data = Route.useLoaderData()
 
@@ -336,14 +464,10 @@ function ContactPage() {
             {initials}
           </span>
           <div className="min-w-0 flex-1">
-            <h1 className="truncate text-2xl font-bold">
-              {data.name ?? data.email}
-            </h1>
-            {data.name ? (
-              <p className="truncate text-sm text-muted-foreground">
-                {data.email}
-              </p>
-            ) : null}
+            <ContactNameEditor email={data.email} name={data.name} />
+            <p className="mt-1 truncate text-sm text-muted-foreground">
+              {data.email}
+            </p>
             <p className="mt-3 max-w-2xl whitespace-pre-wrap text-sm text-foreground">
               {description ??
                 'No relationship description yet. It is written from the mail when automatic context updates are on.'}
@@ -373,9 +497,41 @@ function ContactPage() {
               </span>
             </div>
           </div>
+          <Link
+            to="/compose"
+            search={{ to: data.email }}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+          >
+            <MessageSquare aria-hidden="true" className="size-4" />
+            Message
+          </Link>
         </header>
 
         <ContactTags email={data.email} initialTags={data.tags} />
+
+        <section className="mt-6 rounded-lg border border-border bg-card p-4">
+          <h2 className="text-[10px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">
+            Relationship
+          </h2>
+          <dl className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <StatCard
+              label="Since"
+              value={formatDay(data.stats.firstContactAt)}
+            />
+            <StatCard
+              label="Emails exchanged"
+              value={String(data.stats.messageCount)}
+            />
+            <StatCard
+              label="Threads"
+              value={String(data.stats.threadCount)}
+            />
+            <StatCard
+              label="Last contact"
+              value={formatDay(data.stats.lastContactAt)}
+            />
+          </dl>
+        </section>
 
         {data.organization && data.colleagues.length > 0 ? (
           <section className="mt-6 rounded-lg border border-border bg-card p-4">

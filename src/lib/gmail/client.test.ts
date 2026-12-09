@@ -279,3 +279,39 @@ describe('permanent delete', () => {
     expect(calls).toEqual([{ userId: 'me', id: 't1' }])
   })
 })
+
+describe('sendNewMessage', () => {
+  test('puts a user-given name into the To: header', async () => {
+    const sent: string[] = []
+    const client = createGmailApiClient(
+      {
+        users: {
+          messages: {
+            send: async (params: { requestBody: { raw: string } }) => {
+              sent.push(params.requestBody.raw)
+              return { data: { id: 'm1', threadId: 't1' } }
+            },
+          },
+        },
+      } as unknown as Parameters<typeof createGmailApiClient>[0],
+      'me@example.com',
+    )
+
+    await client.sendNewMessage?.({
+      subject: 'Hello',
+      to: [
+        { email: 'info@example.com', name: 'Info Desk' },
+        { email: 'bob@example.com', name: null },
+      ],
+      cc: [],
+      bcc: [],
+      text: 'Hi',
+      html: '<p>Hi</p>',
+      attachments: [],
+    })
+
+    expect(sent).toHaveLength(1)
+    const raw = Buffer.from(sent[0] ?? '', 'base64url').toString('utf-8')
+    expect(raw).toContain('To: Info Desk <info@example.com>, bob@example.com')
+  })
+})

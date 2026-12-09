@@ -6,6 +6,7 @@
  * here — it never imports `googleapis` types directly.
  */
 
+import { formatRecipient } from '#/lib/mail/address.ts'
 import { buildMimeMessage } from '#/lib/mail/index.ts'
 import type { ParsedMessage } from '#/lib/mail/index.ts'
 import type { createGmailClient } from '#/lib/auth/google.ts'
@@ -355,9 +356,11 @@ export function createGmailApiClient(
 
     async sendNewMessage(payload) {
       const { raw } = buildMimeMessage({
-        to: payload.to,
-        cc: payload.cc,
-        bcc: payload.bcc,
+        // Names the user gave a recipient go into the header as
+        // `Name <address>`; a bare address stays bare.
+        to: payload.to.map(formatRecipient),
+        cc: payload.cc.map(formatRecipient),
+        bcc: payload.bcc.map(formatRecipient),
         subject: payload.subject,
         body: payload.text,
         html: payload.html,

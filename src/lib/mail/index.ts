@@ -58,7 +58,17 @@ export {
   composeReply,
   encodeQuotedPrintable,
   GREETING_NAME_TOKEN,
-  nameFromAddress,
 } from './compose.ts'
 
 export type { ComposeInput, MimeAttachment } from './compose.ts'
+
+// Address-list handling: pure, so the composer imports it without the parser.
+export {
+  formatRecipient,
+  nameFromAddress,
+  parseRecipient,
+  recipientDisplayName,
+  splitAddressList,
+} from './address.ts'
+
+export type { RecipientAddress } from './address.ts'

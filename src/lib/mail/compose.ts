@@ -55,25 +55,10 @@ export type ComposedReply = {
  */
 export const GREETING_NAME_TOKEN = /\{(?:name|fullname)\}/i
 
-/**
- * A readable greeting name derived from an email address.
- *
- * Used only when no stored display name exists. The local part is the closest
- * thing to a name an address carries: `bob@example.com` becomes `bob`, and
- * `bob.stevens@example.com` becomes `bob stevens`. Casing is left alone because
- * the address is the only evidence available and inventing capitals would put
- * words in the user's mouth.
- */
-export function nameFromAddress(address: string): string {
-  const trimmed = address.trim()
-  const local = trimmed.split('@')[0] ?? ''
-  const words = local
-    .split(/[._-]+/)
-    .map((word) => word.trim())
-    .filter((word) => word.length > 0)
-
-  return words.length > 0 ? words.join(' ') : trimmed
-}
+// `nameFromAddress` lives in `address.ts` with the rest of the address-list
+// helpers; re-exported here so existing imports of the compose layer keep
+// working.
+export { nameFromAddress } from './address.ts'
 
 /**
  * Put the recipients' names into a greeting stored with `{name}` or

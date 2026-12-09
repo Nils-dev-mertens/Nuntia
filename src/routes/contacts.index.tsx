@@ -9,11 +9,18 @@
  */
 
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { createFileRoute, Link, redirect } from '@tanstack/react-router'
-import { ChevronRight, Search, X } from 'lucide-react'
+import {
+  createFileRoute,
+  Link,
+  redirect,
+  useNavigate,
+  useRouter,
+} from '@tanstack/react-router'
+import { ChevronRight, Plus, Search, X } from 'lucide-react'
 
 import { AppShell } from '#/components/app-shell.tsx'
 import { ContactNav } from '#/components/contact-nav.tsx'
+import { createContactAction } from '#/lib/contacts/actions.ts'
 import { fetchContactDirectory } from '#/lib/contacts/directory.ts'
 import { cn } from '#/lib/utils'
 
@@ -48,12 +55,191 @@ function formatDate(iso: string): string {
   }).format(new Date(iso))
 }
 
+/**
+ * The hand-add form.
+ *
+ * There is no dialog primitive in `components/ui`, so this is a plain panel
+ * over the page. Tags typed comma-separated are matched case-insensitively
+ * against the vocabulary the directory already carries, so "client" lands on
+ * the existing "CLIENT" spelling instead of creating a near-duplicate.
+ */
+function NewContactDialog({
+  vocabulary,
+  onClose,
+}: {
+  vocabulary: string[]
+  onClose: () => void
+}) {
+  const router = useRouter()
+  const navigate = useNavigate()
+  const [email, setEmail] = useState('')
+  const [name, setName] = useState('')
+  const [roleCompany, setRoleCompany] = useState('')
+  const [context, setContext] = useState('')
+  const [tags, setTags] = useState('')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const inputClass =
+    'w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring'
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (pending) return
+
+    const typed = tags
+      .split(',')
+      .map((tag) => tag.trim())
+      .filter((tag) => tag.length > 0)
+      .map((tag) => {
+        const known = vocabulary.find(
+          (word) => word.toLowerCase() === tag.toLowerCase(),
+        )
+        return known ?? tag
+      })
+
+    setPending(true)
+    setError(null)
+    try {
+      const result = await createContactAction({
+        data: {
+          email,
+          name: name.trim() || null,
+          roleCompany,
+          currentWork: context,
+          tags: typed,
+        },
+      })
+      if (result.error || !result.email) {
+        setError(result.error ?? 'That contact could not be saved.')
+        return
+      }
+      // The directory lists the new person, so its loader has to re-run before
+      // the detail page reads it.
+      await router.invalidate()
+      await navigate({
+        to: '/contacts/$email',
+        params: { email: result.email },
+      })
+    } catch {
+      setError('Could not reach the server. Try again.')
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="New contact"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      onClick={onClose}
+    >
+      <form
+        onSubmit={(event) => void submit(event)}
+        onClick={(event) => event.stopPropagation()}
+        className="w-full max-w-md space-y-3 rounded-lg border border-border bg-card p-4 shadow-lg"
+      >
+        <h2 className="text-base font-semibold text-foreground">New contact</h2>
+        <label className="block space-y-1">
+          <span className="text-xs font-medium text-muted-foreground">
+            Email *
+          </span>
+          <input
+            type="text"
+            required
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            placeholder="alex@newco.io"
+            autoComplete="off"
+            className={inputClass}
+          />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-xs font-medium text-muted-foreground">Name</span>
+          <input
+            type="text"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="Alex Morgan"
+            maxLength={200}
+            autoComplete="off"
+            className={inputClass}
+          />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-xs font-medium text-muted-foreground">
+            Company / role
+          </span>
+          <input
+            type="text"
+            value={roleCompany}
+            onChange={(event) => setRoleCompany(event.target.value)}
+            placeholder="CEO · NewCo"
+            autoComplete="off"
+            className={inputClass}
+          />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-xs font-medium text-muted-foreground">
+            Context
+          </span>
+          <textarea
+            value={context}
+            onChange={(event) => setContext(event.target.value)}
+            placeholder="How you know them, what you are working on together"
+            rows={3}
+            className={cn(inputClass, 'resize-y')}
+          />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-xs font-medium text-muted-foreground">
+            Tags
+          </span>
+          <input
+            type="text"
+            value={tags}
+            onChange={(event) => setTags(event.target.value)}
+            placeholder="client, investor"
+            autoComplete="off"
+            className={inputClass}
+          />
+        </label>
+        {error ? (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        ) : null}
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={pending}
+            className="rounded-md border border-border px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={pending || !email.trim()}
+            className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+          >
+            {pending ? 'Saving…' : 'Add contact'}
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
 function ContactsPage() {
   const data = Route.useLoaderData()
   const [query, setQuery] = useState('')
   const [activeTag, setActiveTag] = useState<string | null>(null)
   /** The organisation domain being filtered on, or null for all of them. */
   const [activeOrg, setActiveOrg] = useState<string | null>(null)
+  const [dialogOpen, setDialogOpen] = useState(false)
   const deferredQuery = useDeferredValue(query)
   const searchRef = useRef<HTMLInputElement>(null)
 
@@ -171,40 +357,50 @@ function ContactsPage() {
           </p>
         </header>
 
-        <div className="mt-5 flex items-center gap-2 rounded-lg border border-border bg-card px-3 focus-within:ring-2 focus-within:ring-ring">
-          <Search
-            aria-hidden="true"
-            className="size-4 shrink-0 text-muted-foreground"
-          />
-          <input
-            ref={searchRef}
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') setQuery('')
-            }}
-            placeholder="Search by name, address, description or tag"
-            aria-label="Search contacts"
-            className="h-10 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground/70"
-          />
-          {query.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => {
-                setQuery('')
-                searchRef.current?.focus()
+        <div className="mt-5 flex items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-card px-3 focus-within:ring-2 focus-within:ring-ring">
+            <Search
+              aria-hidden="true"
+              className="size-4 shrink-0 text-muted-foreground"
+            />
+            <input
+              ref={searchRef}
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') setQuery('')
               }}
-              aria-label="Clear search"
-              className="shrink-0 rounded-[4px] p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            >
-              <X aria-hidden="true" className="size-3.5" />
-            </button>
-          ) : (
-            <kbd className="hidden shrink-0 rounded border border-border px-1.5 text-[10px] text-muted-foreground sm:block">
-              /
-            </kbd>
-          )}
+              placeholder="Search by name, address, description or tag"
+              aria-label="Search contacts"
+              className="h-10 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground/70"
+            />
+            {query.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery('')
+                  searchRef.current?.focus()
+                }}
+                aria-label="Clear search"
+                className="shrink-0 rounded-[4px] p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <X aria-hidden="true" className="size-3.5" />
+              </button>
+            ) : (
+              <kbd className="hidden shrink-0 rounded border border-border px-1.5 text-[10px] text-muted-foreground sm:block">
+                /
+              </kbd>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setDialogOpen(true)}
+            className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+          >
+            <Plus aria-hidden="true" className="size-4" />
+            New contact
+          </button>
         </div>
 
         <div className="mt-3 flex flex-wrap items-center gap-1.5">
@@ -278,7 +474,8 @@ function ContactsPage() {
 
         {data.contacts.length === 0 ? (
           <p className="mt-6 rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground">
-            No contacts yet. People appear here as your mail syncs.
+            No contacts yet. Add someone by hand with “New contact” above, or
+            they appear here as your mail syncs.
           </p>
         ) : contacts.length === 0 ? (
           <p className="mt-6 rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground">
@@ -366,6 +563,13 @@ function ContactsPage() {
             ))}
           </ul>
         )}
+
+        {dialogOpen ? (
+          <NewContactDialog
+            vocabulary={allTags}
+            onClose={() => setDialogOpen(false)}
+          />
+        ) : null}
       </div>
     </AppShell>
   )

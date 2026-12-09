@@ -96,9 +96,13 @@ describe('sendNewMessage', () => {
     expect(result.threadId).toBe('thread-new-1')
     expect(client.started).toHaveLength(1)
     expect(client.started[0]?.subject).toBe('Hello')
-    expect(client.started[0]?.to).toEqual(['friend@example.com'])
-    expect(client.started[0]?.cc).toEqual(['cc@example.com'])
-    expect(client.started[0]?.bcc).toEqual(['bcc@example.com'])
+    expect(client.started[0]?.to).toEqual([
+      { email: 'friend@example.com', name: null },
+    ])
+    expect(client.started[0]?.cc).toEqual([{ email: 'cc@example.com', name: null }])
+    expect(client.started[0]?.bcc).toEqual([
+      { email: 'bcc@example.com', name: null },
+    ])
     expect(client.started[0]?.html).toContain('A first message.')
   })
 
@@ -109,7 +113,33 @@ describe('sendNewMessage', () => {
       client,
     )
 
-    expect(client.started[0]?.to).toEqual(['A@example.com', 'b@example.com'])
+    expect(client.started[0]?.to).toEqual([
+      { email: 'A@example.com', name: null },
+      { email: 'b@example.com', name: null },
+    ])
+  })
+
+  test('accepts a `Name <address>` entry and hands the provider the name', async () => {
+    const client = new FakeMailboxClient()
+    await send({ to: ['Alice <alice@example.com>'] }, client)
+
+    expect(client.started[0]?.to).toEqual([
+      { email: 'alice@example.com', name: 'Alice' },
+    ])
+  })
+
+  test('refuses a malformed `Name <...>` entry by its full text', async () => {
+    await expect(send({ to: ['Alice <not-an-address>'] })).rejects.toThrow(
+      'Alice <not-an-address> is not a valid email address.',
+    )
+  })
+
+  test('refuses a name with a control character before calling the provider', async () => {
+    const client = new FakeMailboxClient()
+    await expect(
+      send({ to: ['Evil\nBcc: x <a@b.io>'] }, client),
+    ).rejects.toThrow('Evil\nBcc: x <a@b.io> is not a valid email address.')
+    expect(client.started).toHaveLength(0)
   })
 
   test('refuses a message with nobody to send it to', async () => {
@@ -215,6 +245,96 @@ describe('sendNewMessage', () => {
     expect(await db.select().from(contacts)).toEqual([])
   })
 
+  test('stores the name a recipient was given, and keeps it on the contact', async () => {
+    await send({ to: ['Alice <alice@example.com>'] })
+
+    const rows = await db.select().from(contacts)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.email).toBe('alice@example.com')
+    expect(rows[0]?.name).toBe('Alice')
+  })
+
+  test('never erases a learned name when a send carries none', async () => {
+    await db.insert(contacts).values({
+      accountId: OWNER,
+      email: 'friend@example.com',
+      name: 'Alice',
+    })
+
+    await send({ to: ['friend@example.com'] })
+
+    const rows = await db.select().from(contacts)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.name).toBe('Alice')
+  })
+
+  test('a user-entered name wins over the learned one', async () => {
+    await db.insert(contacts).values({
+      accountId: OWNER,
+      email: 'friend@example.com',
+      name: 'Learned Name',
+    })
+
+    await send({ to: ['Winner <friend@example.com>'] })
+
+    const rows = await db.select().from(contacts)
+    expect(rows[0]?.name).toBe('Winner')
+  })
+
+  test('a service address keeps the name the user set, in header and contact', async () => {
+    await db
+      .update(accounts)
+      .set({ defaultReplyGreeting: 'Hi {fullname},' })
+      .where(eq(accounts.id, OWNER))
+
+    const client = new FakeMailboxClient()
+    await send({ to: ['Info Desk <info@example.com>'], body: 'Hello.' }, client)
+
+    expect(client.started[0]?.to).toEqual([
+      { email: 'info@example.com', name: 'Info Desk' },
+    ])
+    expect(client.started[0]?.text).toBe('Hi Info Desk,\n\nHello.')
+
+    const rows = await db.select().from(contacts)
+    expect(rows[0]?.email).toBe('info@example.com')
+    expect(rows[0]?.name).toBe('Info Desk')
+  })
+
+  test('saves the new-contact card details as the user’s own context', async () => {
+    const { getContactContext } = await import('#/lib/contacts/context.ts')
+
+    await send({
+      to: ['newperson@example.com'],
+      newContacts: [
+        {
+          email: 'newperson@example.com',
+          roleCompany: 'Support at Acme',
+          context: 'Handles onboarding questions',
+        },
+      ],
+    })
+
+    const context = await getContactContext(OWNER, 'newperson@example.com')
+    expect(context?.roleCompany).toBe('Support at Acme')
+    expect(context?.currentWork).toBe('Handles onboarding questions')
+    expect(context?.sources.roleCompany).toBe('user')
+    expect(context?.sources.currentWork).toBe('user')
+  })
+
+  test('a send still succeeds when the contact details cannot be saved', async () => {
+    const client = new FakeMailboxClient()
+    const result = await send(
+      {
+        to: ['newperson@example.com'],
+        newContacts: [{ email: '', roleCompany: 'x'.repeat(200) }],
+      },
+      client,
+    )
+
+    expect(result.threadId).toBe('thread-new-1')
+    expect(client.started).toHaveLength(1)
+  })
+
   test('does not fail the send when storing the sent thread fails', async () => {
     // The fake's thread id resolves to nothing, so the refresh throws; the
     // message has already gone out and must still be reported as sent.
@@ -293,6 +413,35 @@ describe('the greeting and signature a new message goes out with', () => {
 
     expect(client.started[0]?.text).toBe(
       'Hi Alice, Bob, Carol,\n\nHello.\n\nCheers',
+    )
+  })
+
+  test('greets a provided name first, then the stored one, then the local part', async () => {
+    await db
+      .update(accounts)
+      .set({ defaultReplyGreeting: 'Hi {name},' })
+      .where(eq(accounts.id, OWNER))
+    await db.insert(contacts).values({
+      accountId: OWNER,
+      email: 'friend@example.com',
+      name: 'Stored Friend',
+    })
+
+    const client = new FakeMailboxClient()
+    await send(
+      {
+        to: ['Provided <friend@example.com>'],
+        cc: ['friend@example.com'],
+        bcc: ['bob@example.com'],
+        body: 'Hello.',
+      },
+      client,
+    )
+
+    // The provided name wins for its own entry, the duplicate without one
+    // falls back to the stored name, and the unknown address to its local part.
+    expect(client.started[0]?.text).toBe(
+      'Hi Provided, Stored, bob,\n\nHello.',
     )
   })
 

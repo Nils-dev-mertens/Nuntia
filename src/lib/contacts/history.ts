@@ -179,6 +179,51 @@ export async function listContactActivity(
   return activity
 }
 
+/**
+ * How the user's mail relates to one address, in numbers.
+ *
+ * Computed from the thread list the detail page already loads: one row per
+ * stored mailbox copy carries its message count and last activity, so the
+ * totals and the first/last sighting come out of that list without another
+ * query or another table.
+ */
+export type ContactRelationshipStats = {
+  firstContactAt: Date | null
+  lastContactAt: Date | null
+  threadCount: number
+  messageCount: number
+}
+
+export function relationshipStatsFromThreads(
+  threads: ContactThread[],
+): ContactRelationshipStats {
+  let first: number | null = null
+  let last: number | null = null
+  let messageCount = 0
+
+  for (const thread of threads) {
+    const at = new Date(thread.lastMessageAt).getTime()
+    if (Number.isNaN(at)) continue
+    if (first === null || at < first) first = at
+    if (last === null || at > last) last = at
+    messageCount += thread.messageCount
+  }
+
+  return {
+    firstContactAt: first === null ? null : new Date(first),
+    lastContactAt: last === null ? null : new Date(last),
+    threadCount: threads.length,
+    messageCount,
+  }
+}
+
+export async function contactRelationshipStats(
+  userId: string,
+  email: string,
+): Promise<ContactRelationshipStats> {
+  return relationshipStatsFromThreads(await listContactThreads(userId, email))
+}
+
 export type ContactHistoryOptions = {
   /** The thread already in the prompt; omitted from the result. */
   excludeProviderThreadId?: string

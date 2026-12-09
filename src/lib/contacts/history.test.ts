@@ -5,6 +5,7 @@ const { accounts, conversations, messages, users } =
   await import('#/db/schema.ts')
 const { listContactActivity, listContactThreads, loadContactHistory } =
   await import('./history.ts')
+const { contactRelationshipStats } = await import('./history.ts')
 
 await initDatabase()
 
@@ -162,6 +163,66 @@ describe('listContactThreads', () => {
       done: false,
       unread: false,
     })
+  })
+})
+
+describe('contactRelationshipStats', () => {
+  test('totals the threads the address appears on, with first and last activity', async () => {
+    await db
+      .insert(conversations)
+      .values([
+        {
+          ...conversation('conversation-old', 'thread-old', '2024-01-05'),
+          messageCount: 3,
+        },
+        {
+          ...conversation('conversation-new', 'thread-new', '2024-03-10'),
+          messageCount: 2,
+        },
+        {
+          ...conversation('conversation-other', 'thread-other', '2024-04-01', [
+            { name: 'Other', email: 'other@example.com' },
+          ]),
+          messageCount: 9,
+        },
+      ])
+
+    const stats = await contactRelationshipStats(OWNER, CONTACT)
+    expect(stats).toEqual({
+      firstContactAt: new Date('2024-01-05'),
+      lastContactAt: new Date('2024-03-10'),
+      threadCount: 2,
+      messageCount: 5,
+    })
+
+    // The address folds case, like every other contact lookup.
+    expect(
+      (await contactRelationshipStats(OWNER, 'HISTORY-SAM@example.com'))
+        .threadCount,
+    ).toBe(2)
+  })
+
+  test('is empty when the address has no threads', async () => {
+    await db
+      .insert(conversations)
+      .values(conversation('conversation-other', 'thread-other', '2024-04-01', [
+        { name: 'Other', email: 'other@example.com' },
+      ]))
+
+    expect(await contactRelationshipStats(OWNER, CONTACT)).toEqual({
+      firstContactAt: null,
+      lastContactAt: null,
+      threadCount: 0,
+      messageCount: 0,
+    })
+    expect(await contactRelationshipStats(OWNER, 'nobody@example.com')).toEqual(
+      {
+        firstContactAt: null,
+        lastContactAt: null,
+        threadCount: 0,
+        messageCount: 0,
+      },
+    )
   })
 })
 

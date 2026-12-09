@@ -20,7 +20,7 @@
 import { assertOwnedAccount } from '#/lib/auth/accounts.ts'
 import {
   contactNamesForEmails,
-  recordContactedAddresses,
+  recordContactedRecipients,
 } from '#/lib/contacts/index.ts'
 import {
   getLastOwnMessageStyle,
@@ -28,6 +28,8 @@ import {
   resolveReplyStyle,
 } from '#/lib/conversation/index.ts'
 import type { ReplyStyle } from '#/lib/conversation/index.ts'
+import type { RecipientAddress } from '#/lib/mail/address.ts'
+import { parseRecipient } from '#/lib/mail/address.ts'
 import {
   applyGreetingName,
   composeNewMessage,
@@ -51,12 +53,30 @@ export type NewMessageInput = {
   userId: string
   /** The mailbox the message leaves from. */
   accountId: string
+  /**
+   * Recipient entries as the composer holds them: bare addresses or
+   * `Name <address>`. Parsed with the shared parser before anything is sent.
+   */
   to: string[]
   cc: string[]
   bcc: string[]
   subject: string
   body: string
   attachments?: AttachmentUpload[]
+  /**
+   * Optional details the user entered for recipients they had not written to
+   * before (the composer's new-contact card). Persisted after a successful
+   * send, never allowed to fail it.
+   */
+  newContacts?: NewContactDetails[]
+}
+
+/** What the new-contact card collected for one unknown recipient. */
+export type NewContactDetails = {
+  email: string
+  roleCompany?: string
+  /** Free-text context note, stored as the contact's current work. */
+  context?: string
 }
 
 export type NewMessageResult = {
@@ -70,14 +90,14 @@ export const MAX_RECIPIENTS = 50
 export const MAX_SUBJECT_LENGTH = 300
 export const MAX_BODY_LENGTH = 500_000
 
-/** Deliberately loose; the provider is the real authority on what it accepts. */
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-
 /**
  * Normalise one address list, refusing junk and duplicates.
  *
- * Case is folded for the duplicate check only: `Alice@` and `alice@` are the
- * same recipient, but the address is sent as the user typed it.
+ * Each entry may be a bare address or `Name <address>`; the shared parser in
+ * `address.ts` decides what is valid, so the composer and the send cannot
+ * disagree about it. Case is folded for the duplicate check only: `Alice@`
+ * and `alice@` are the same recipient, but the address is sent as the user
+ * typed it, and a name the user gave travels with it.
  *
  * Exported because the concept and scheduled-send stores validate the same
  * fields with the same sentences before anything is persisted.
@@ -85,7 +105,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 export function parseAddresses(
   values: string[],
   label: 'To' | 'Cc' | 'Bcc',
-): string[] {
+): RecipientAddress[] {
   if (!Array.isArray(values)) {
     throw new NewMessageError(`${label} must be a list of addresses.`)
   }
@@ -96,22 +116,24 @@ export function parseAddresses(
   }
 
   const seen = new Set<string>()
-  const out: string[] = []
+  const out: RecipientAddress[] = []
 
   for (const raw of values) {
     if (typeof raw !== 'string') {
       throw new NewMessageError(`${label} contains an invalid address.`)
     }
-    const address = raw.trim()
-    if (!address) continue
-    if (address.length > 254 || !EMAIL_RE.test(address)) {
-      throw new NewMessageError(`${address} is not a valid email address.`)
+    const entry = raw.trim()
+    if (!entry) continue
+
+    const recipient = parseRecipient(entry)
+    if (!recipient) {
+      throw new NewMessageError(`${entry} is not a valid email address.`)
     }
 
-    const key = address.toLowerCase()
+    const key = recipient.email.toLowerCase()
     if (seen.has(key)) continue
     seen.add(key)
-    out.push(address)
+    out.push(recipient)
   }
 
   return out
@@ -129,9 +151,9 @@ export function parseAddresses(
  */
 export async function resolveNewMessageStyle(
   accountId: string,
-  recipients: string[],
+  recipients: RecipientAddress[],
 ): Promise<ReplyStyle> {
-  const key = recipients[0]?.trim().toLowerCase() ?? ''
+  const key = recipients[0]?.email.trim().toLowerCase() ?? ''
 
   const [context, lastOwnerMessage] = await Promise.all([
     getParsingProfileContext(accountId),
@@ -144,23 +166,31 @@ export async function resolveNewMessageStyle(
     lastOwnerMessage,
   })
 
-  // `{name}` and `{fullname}` are filled for every recipient from the mailbox's
-  // contact records, so the preview and the send resolve them from the same rows.
-  // A recipient with no stored name falls back to a name read from the address,
-  // never to an empty slot: the greeting must list everyone it is addressed to.
+  // `{name}` and `{fullname}` are filled for every recipient, so the preview and
+  // the send resolve them from the same inputs. A name the user explicitly gave
+  // the recipient wins over the contact record; a recipient with neither falls
+  // back to a name read from the address, never to an empty slot: the greeting
+  // must list everyone it is addressed to.
   const names =
     recipients.length > 0 && GREETING_NAME_TOKEN.test(style.greeting ?? '')
-      ? await contactNamesForEmails(accountId, recipients)
+      ? await contactNamesForEmails(
+          accountId,
+          recipients.map((recipient) => recipient.email),
+        )
       : new Map<string, string>()
 
   return {
     ...style,
     greeting: applyGreetingName(
       style.greeting,
-      recipients.map(
-        (email) =>
-          names.get(email.trim().toLowerCase()) ?? nameFromAddress(email),
-      ),
+      recipients.map((recipient) => {
+        const provided = recipient.name?.trim()
+        if (provided) return provided
+        return (
+          names.get(recipient.email.trim().toLowerCase()) ??
+          nameFromAddress(recipient.email)
+        )
+      }),
     ),
   }
 }
@@ -258,11 +288,47 @@ export async function sendNewMessage(
 
   // The recipient list is the address book the next new message offers, so the
   // people just written to belong in it whether or not the sync below succeeds.
-  // A failure here must not turn a delivered message into an error either.
+  // A name the user gave a recipient is stored with it; one they did not never
+  // erases a name the mail already learned. A failure here must not turn a
+  // delivered message into an error either.
   try {
-    await recordContactedAddresses(accountId, [...to, ...cc, ...bcc])
+    await recordContactedRecipients(accountId, [...to, ...cc, ...bcc])
   } catch (error) {
     console.warn('[send] the recipients could not be remembered:', error)
+  }
+
+  // The new-contact card's company/role and context notes belong to the same
+  // address book entry, persisted as the user's own words so a later automatic
+  // refresh cannot overwrite them.
+  if (input.newContacts && input.newContacts.length > 0) {
+    try {
+      const { getContactContext, saveContactContext } = await import(
+        '#/lib/contacts/context.ts'
+      )
+      for (const contact of input.newContacts) {
+        const roleCompany = contact.roleCompany?.trim() ?? ''
+        const currentWork = contact.context?.trim() ?? ''
+        if (!roleCompany && !currentWork) continue
+
+        // Merge over what is already known rather than replacing it: the
+        // sidebar's notes about this person are the user's too.
+        const existing = await getContactContext(input.userId, contact.email)
+        await saveContactContext(
+          input.userId,
+          contact.email,
+          {
+            roleCompany: roleCompany || existing?.roleCompany || '',
+            relationship: existing?.relationship ?? '',
+            topics: existing?.topics ?? '',
+            currentWork: currentWork || existing?.currentWork || '',
+            importance: existing?.importance ?? null,
+          },
+          'user',
+        )
+      }
+    } catch (error) {
+      console.warn('[send] the new contact details could not be saved:', error)
+    }
   }
 
   // Pull the new thread in so the composer can open it. A failure here must not

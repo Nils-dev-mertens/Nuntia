@@ -161,6 +161,22 @@ describe('dispatchDueScheduledSends', () => {
     )
   })
 
+  test('a recipient name set at scheduling time survives the dispatch', async () => {
+    const dueAt = Date.now() + 61_000
+    await schedule({ to: ['Alice <alice@example.com>'] }, dueAt)
+
+    const client = new FakeMailboxClient()
+    const result = await dispatchDueScheduledSends(OWNER, {
+      clientFor: async () => client,
+      now: new Date(dueAt + 1000),
+    })
+
+    expect(result).toEqual({ sent: 1, failed: 0 })
+    expect(client.started[0]?.to).toEqual([
+      { email: 'alice@example.com', name: 'Alice' },
+    ])
+  })
+
   test('marks a refused send as failed with the provider sentence and keeps going', async () => {
     const dueAt = Date.now() + 61_000
     await schedule({ subject: 'Will fail' }, dueAt)

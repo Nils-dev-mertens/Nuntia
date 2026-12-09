@@ -22,6 +22,8 @@
  *   second quotation on top of it.
  */
 
+import type { RecipientAddress } from '#/lib/mail/address.ts'
+import { stripControlChars } from '#/lib/mail/address.ts'
 import type {
   AttachmentPayload,
   HistoryPage,
@@ -119,11 +121,29 @@ function odataString(value: string): string {
   return `'${value.replace(/'/g, "''")}'`
 }
 
-/** Graph's recipient shape, which is the same for to/cc/bcc. */
+/**
+ * Graph's recipient shape, which is the same for to/cc/bcc.
+ *
+ * Accepts the reply path's bare addresses and the new-message path's
+ * `{ email, name }` entries; a name the user gave is sent as Graph's `name`
+ * so Outlook shows it too.
+ */
 function graphRecipients(
-  addresses: string[],
-): Array<{ emailAddress: { address: string } }> {
-  return addresses.map((address) => ({ emailAddress: { address } }))
+  recipients: Array<string | RecipientAddress>,
+): Array<{ emailAddress: { address: string; name?: string } }> {
+  return recipients.map((recipient) => {
+    const { email, name } =
+      typeof recipient === 'string' ? { email: recipient, name: null } : recipient
+    // Control characters are stripped so a name can never smuggle a header
+    // break into the payload Graph serialises.
+    const displayName = stripControlChars(name ?? '').trim()
+    return {
+      emailAddress: {
+        address: email,
+        ...(displayName ? { name: displayName } : {}),
+      },
+    }
+  })
 }
 
 export function createGraphClient(opts: GraphClientOptions): MailboxClient {

@@ -15,6 +15,14 @@ import type { FormEvent } from 'react'
 
 import { RecipientField } from '#/components/recipient-field.tsx'
 import type { RecipientSuggestion } from '#/components/recipient-field.tsx'
+import { normaliseContactEmail } from '#/lib/contacts/matching.ts'
+import type { RecipientAddress } from '#/lib/mail/address.ts'
+import {
+  formatRecipient,
+  parseRecipient,
+  recipientDisplayName,
+  splitAddressList,
+} from '#/lib/mail/address.ts'
 import { cn, encodeFileBytes } from '#/lib/utils'
 
 export type ComposeAccount = { id: string; email: string }
@@ -35,12 +43,29 @@ type Attachment = {
 
 export type ComposeInput = {
   accountId: string
+  /**
+   * Recipient entries as typed: bare addresses or `Name <address>`. Kept as
+   * strings so concepts and scheduled sends store them unchanged.
+   */
   to: string[]
   cc: string[]
   bcc: string[]
   subject: string
   body: string
   attachments: Attachment[]
+  /**
+   * Details the user entered in the new-contact card for recipients they had
+   * not written to before. Sent along so the server can store them with the
+   * contact; not part of the stored concepts.
+   */
+  contactDetails?: ContactDetails[]
+}
+
+/** One new-contact card's optional fields, keyed by the recipient's address. */
+export type ContactDetails = {
+  email: string
+  roleCompany?: string
+  context?: string
 }
 
 /** An unsent new thread saved as a concept, resumable from the composer. */
@@ -70,13 +95,16 @@ export type ScheduledSend = {
   threadId: string | null
 }
 
-/** Split a header field on commas/semicolons the way every mail client does. */
+/**
+ * Split a header field on commas/semicolons — but not inside `<...>` or a
+ * quoted name, so a pasted `Doe, John <j@x>` stays one entry.
+ */
 function addressesOf(value: string): string[] {
-  return value
-    .split(/[,;]/)
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0)
+  return splitAddressList(value)
 }
+
+/** The editable fields of one new-contact card. */
+type ContactForm = { name: string; roleCompany: string; context: string }
 
 /** How long to wait after typing before asking what will be added. */
 const STYLE_PREVIEW_DEBOUNCE_MS = 400
@@ -92,6 +120,7 @@ export function Compose({
   embedded = false,
   concepts = [],
   scheduled = [],
+  initialTo = '',
   onSaveConcept,
   onDeleteConcept,
   onSchedule,
@@ -116,6 +145,11 @@ export function Compose({
   concepts?: ConceptDraft[]
   /** Scheduled sends, pending first. */
   scheduled?: ScheduledSend[]
+  /**
+   * A recipient entry the To field starts with (`/compose?to=a@b.com`, from
+   * the contact page's Message button). Only the page route passes one.
+   */
+  initialTo?: string
   /** Auto-save the in-progress thread as a concept. */
   onSaveConcept?: (
     input: ComposeInput,
@@ -132,7 +166,7 @@ export function Compose({
   ) => Promise<{ error: string | null; cancelled: boolean }>
 }) {
   const [accountId, setAccountId] = useState(accounts[0]?.id ?? '')
-  const [to, setTo] = useState('')
+  const [to, setTo] = useState(initialTo)
   const [cc, setCc] = useState('')
   const [bcc, setBcc] = useState('')
   const [showCc, setShowCc] = useState(false)
@@ -154,6 +188,11 @@ export function Compose({
   const [showSendAt, setShowSendAt] = useState(false)
   const [conceptSavedAt, setConceptSavedAt] = useState<Date | null>(null)
   const [panel, setPanel] = useState<'concepts' | 'scheduled' | null>(null)
+  // New-contact cards, keyed by normalised address: what the user typed over
+  // the prefilled name, plus the optional company/role and context.
+  const [contactForms, setContactForms] = useState<
+    Record<string, ContactForm>
+  >({})
 
   const filePicker = useRef<HTMLInputElement>(null)
 
@@ -186,6 +225,57 @@ export function Compose({
   const recipients = useMemo(() => addressesOf(to), [to])
   const ccRecipients = useMemo(() => addressesOf(cc), [cc])
   const bccRecipients = useMemo(() => addressesOf(bcc), [bcc])
+
+  // A To entry is "unknown" when no known contact carries its address and the
+  // text does not name it already (`Name <address>`); those get a new-contact
+  // card so the first thread starts with a name and context.
+  const suggestionEmails = useMemo(
+    () => new Set(suggestions.map((s) => normaliseContactEmail(s.email))),
+    [suggestions],
+  )
+  const unknownRecipients = useMemo(() => {
+    const seen = new Set<string>()
+    const out: RecipientAddress[] = []
+    for (const entry of recipients) {
+      const parsed = parseRecipient(entry)
+      if (!parsed || parsed.name) continue
+      const key = normaliseContactEmail(parsed.email)
+      if (!key || suggestionEmails.has(key) || seen.has(key)) continue
+      seen.add(key)
+      out.push(parsed)
+    }
+    return out
+  }, [recipients, suggestionEmails])
+
+  /** The card's current values, prefilled with the best-known display name. */
+  function formFor(recipient: RecipientAddress): ContactForm {
+    const key = normaliseContactEmail(recipient.email)
+    const stored = key in contactForms ? contactForms[key] : undefined
+    return (
+      stored ?? {
+        name: recipientDisplayName(recipient.email),
+        roleCompany: '',
+        context: '',
+      }
+    )
+  }
+
+  function updateForm(email: string, patch: Partial<ContactForm>) {
+    const key = normaliseContactEmail(email)
+    setContactForms((current) => {
+      const stored = key in current ? current[key] : undefined
+      return {
+        ...current,
+        [key]: {
+          name: recipientDisplayName(key),
+          roleCompany: '',
+          context: '',
+          ...stored,
+          ...patch,
+        },
+      }
+    })
+  }
   // The greeting addresses everyone who receives the message, not only the To
   // field; otherwise a Cc'd second person is missing from "Hi Alice, Bob,".
   const greetedRecipients = useMemo(() => {
@@ -305,7 +395,19 @@ export function Compose({
     event.preventDefault()
     if (busy) return
 
-    const toAddresses = addressesOf(to)
+    // A name the user set or edited in a new-contact card is committed into the
+    // entry as `Name <address>`; an untouched prefill stays a bare address, so
+    // a service address never goes out as `info@example.com <info@example.com>`.
+    const toAddresses = addressesOf(to).map((entry) => {
+      const parsed = parseRecipient(entry)
+      if (!parsed || parsed.name) return entry
+      const key = normaliseContactEmail(parsed.email)
+      const form = key in contactForms ? contactForms[key] : undefined
+      if (!form) return entry
+      const name = form.name.trim()
+      if (!name || name === recipientDisplayName(parsed.email)) return entry
+      return formatRecipient({ email: parsed.email, name })
+    })
     const ccAddresses = addressesOf(cc)
     const bccAddresses = addressesOf(bcc)
 
@@ -326,6 +428,18 @@ export function Compose({
       return
     }
 
+    const contactDetails: ContactDetails[] = unknownRecipients.flatMap(
+      (recipient) => {
+        const key = normaliseContactEmail(recipient.email)
+        const form = key in contactForms ? contactForms[key] : undefined
+        if (!form) return []
+        const roleCompany = form.roleCompany.trim()
+        const context = form.context.trim()
+        if (!roleCompany && !context) return []
+        return [{ email: recipient.email, roleCompany, context }]
+      },
+    )
+
     const input: ComposeInput = {
       accountId,
       to: toAddresses,
@@ -334,6 +448,7 @@ export function Compose({
       subject: subject.trim(),
       body,
       attachments,
+      contactDetails,
     }
 
     // "Send later": the message is scheduled instead of sent, and the concept
@@ -582,6 +697,84 @@ export function Compose({
           placeholder="Start typing a name or address"
           className={inputClass}
         />
+
+        {unknownRecipients.length > 0 ? (
+          <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3 pl-14">
+            <div>
+              <p className="text-xs font-medium text-foreground">
+                New contact details
+              </p>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                Save info about this new email so the first thread starts with
+                context.
+              </p>
+            </div>
+            {unknownRecipients.map((recipient) => {
+              const key = normaliseContactEmail(recipient.email)
+              const form = formFor(recipient)
+              return (
+                <div
+                  key={key}
+                  className="space-y-1.5 rounded-md border border-border bg-card p-2"
+                >
+                  <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <span className="w-24 shrink-0">CONTACT NAME</span>
+                    <input
+                      value={form.name}
+                      disabled={busy}
+                      autoComplete="off"
+                      onChange={(event) =>
+                        updateForm(recipient.email, {
+                          name: event.target.value,
+                        })
+                      }
+                      className={inputClass}
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <span className="w-24 shrink-0">EMAIL</span>
+                    <input
+                      value={recipient.email}
+                      readOnly
+                      disabled
+                      className={cn(inputClass, 'text-muted-foreground')}
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <span className="w-24 shrink-0">COMPANY / ROLE</span>
+                    <input
+                      value={form.roleCompany}
+                      disabled={busy}
+                      autoComplete="off"
+                      placeholder="Optional"
+                      onChange={(event) =>
+                        updateForm(recipient.email, {
+                          roleCompany: event.target.value,
+                        })
+                      }
+                      className={inputClass}
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <span className="w-24 shrink-0">CONTEXT</span>
+                    <input
+                      value={form.context}
+                      disabled={busy}
+                      autoComplete="off"
+                      placeholder="Optional"
+                      onChange={(event) =>
+                        updateForm(recipient.email, {
+                          context: event.target.value,
+                        })
+                      }
+                      className={inputClass}
+                    />
+                  </label>
+                </div>
+              )
+            })}
+          </div>
+        ) : null}
 
         <div className="flex items-center gap-3 pl-14 text-xs text-muted-foreground">
           {showCc ? null : (

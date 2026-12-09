@@ -15,6 +15,7 @@ import { useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 
 import { matchContactSuggestions } from '#/lib/contacts/matching.ts'
+import { formatRecipient, parseRecipient, splitAddressList } from '#/lib/mail/address.ts'
 import { cn } from '#/lib/utils'
 
 export type RecipientSuggestion = {
@@ -22,12 +23,19 @@ export type RecipientSuggestion = {
   name: string | null
 }
 
-/** Split a header value into the addresses already committed to it. */
+/** Split a header value into the entries already committed to it. */
 function addressesOf(value: string): string[] {
-  return value
-    .split(/[,;]/)
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0)
+  return splitAddressList(value)
+}
+
+/**
+ * The bare addresses already committed, so the dropdown never offers someone
+ * twice even when their entry carries a `Name <...>` form.
+ */
+function committedEmails(value: string): string[] {
+  return splitAddressList(value).map(
+    (entry) => parseRecipient(entry)?.email ?? entry,
+  )
 }
 
 export function RecipientField({
@@ -55,19 +63,25 @@ export function RecipientField({
   const [active, setActive] = useState(0)
   const input = useRef<HTMLInputElement>(null)
 
-  // The address being typed is the last comma-separated piece, so a suggestion
-  // replaces it rather than being appended to it.
-  const token = value.split(/[,;]/).at(-1)?.trim() ?? ''
+  // The entry being typed is the last piece, so a suggestion replaces it rather
+  // than being appended to it. Splitting respects `<...>` and quoted names, so
+  // a half-typed `Doe, John <j@x` is still one piece.
+  const token = splitAddressList(value).at(-1)?.trim() ?? ''
 
   const matches = useMemo(() => {
     if (!open) return []
-    return matchContactSuggestions(suggestions, token, addressesOf(value))
+    return matchContactSuggestions(suggestions, token, committedEmails(value))
   }, [open, token, suggestions, value])
 
   function choose(suggestion: RecipientSuggestion) {
     const parts = addressesOf(value)
-    if (parts.length === 0) parts.push(suggestion.email)
-    else parts[parts.length - 1] = suggestion.email
+    // A suggestion with a known name commits as `Name <address>`, so the name
+    // is not lost between picking the contact and sending.
+    const entry = suggestion.name?.trim()
+      ? formatRecipient({ email: suggestion.email, name: suggestion.name })
+      : suggestion.email
+    if (parts.length === 0) parts.push(entry)
+    else parts[parts.length - 1] = entry
 
     onChange(`${parts.join(', ')}, `)
     setOpen(false)

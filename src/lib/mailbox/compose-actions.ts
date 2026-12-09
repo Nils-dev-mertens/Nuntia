@@ -13,6 +13,8 @@ import type { ComposeInput } from '#/components/compose.tsx'
 import type { RecipientSuggestion } from '#/components/recipient-field.tsx'
 import { getSession, listAccounts, ownsAccount } from '#/lib/auth/index.ts'
 import { listContactSuggestions } from '#/lib/contacts/index.ts'
+import type { RecipientAddress } from '#/lib/mail/address.ts'
+import { parseRecipient } from '#/lib/mail/address.ts'
 import { hasSignatureMarkup, sanitizeSignatureHtml } from '#/lib/mail/index.ts'
 import type { ConceptDraft } from '#/lib/mailbox/concepts.ts'
 import {
@@ -117,15 +119,20 @@ export const loadStylePreview = createServerFn({ method: 'GET' })
         const accountId = data.accountId.trim().toLowerCase()
         if (!(await ownsAccount(session.userId, accountId))) return empty
 
-        const style = await resolveNewMessageStyle(
-          accountId,
-          Array.isArray(data.recipients)
-            ? data.recipients.filter(
-                (recipient): recipient is string =>
-                  typeof recipient === 'string' && recipient.trim().length > 0,
-              )
-            : [],
-        )
+        // The composer sends the same entries it previews — bare addresses or
+        // `Name <address>` — so both are parsed here and junk is simply not a
+        // recipient yet, exactly as at send time.
+        const entries = Array.isArray(data.recipients)
+          ? data.recipients.filter(
+              (recipient): recipient is string =>
+                typeof recipient === 'string' && recipient.trim().length > 0,
+            )
+          : []
+        const recipients: RecipientAddress[] = entries
+          .map((entry) => parseRecipient(entry))
+          .filter((recipient): recipient is RecipientAddress => recipient !== null)
+
+        const style = await resolveNewMessageStyle(accountId, recipients)
 
         return {
           greeting: style.greeting,
@@ -291,6 +298,7 @@ export const sendMessageAction = createServerFn({ method: 'POST' })
           subject: data.subject,
           body: data.body,
           attachments: data.attachments,
+          newContacts: data.contactDetails,
         })
 
         return { error: null, threadId: result.threadId }

@@ -20,6 +20,7 @@ import { db } from '#/db/index.ts'
 import { concepts } from '#/db/schema.ts'
 import { assertOwnedAccount } from '#/lib/auth/accounts.ts'
 import { withWriteLock } from '#/lib/db/write-lock.ts'
+import { formatRecipient } from '#/lib/mail/address.ts'
 
 import type { AttachmentUpload } from './attachment-uploads.ts'
 import { decodeAttachmentUploads } from './attachment-uploads.ts'
@@ -134,9 +135,11 @@ export async function saveConcept(input: ConceptInput): Promise<ConceptDraft> {
     })
 
     const values = {
-      to: JSON.stringify(to),
-      cc: JSON.stringify(cc),
-      bcc: JSON.stringify(bcc),
+      // Stored as the same string entries the composer holds — a recipient the
+      // user named keeps its `Name <address>` form across the save.
+      to: JSON.stringify(to.map(formatRecipient)),
+      cc: JSON.stringify(cc.map(formatRecipient)),
+      bcc: JSON.stringify(bcc.map(formatRecipient)),
       subject,
       body,
       attachments: JSON.stringify(attachments),

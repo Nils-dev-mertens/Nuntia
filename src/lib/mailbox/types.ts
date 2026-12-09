@@ -13,6 +13,7 @@
  * perfectly neutral wire type nobody else would use.
  */
 
+import type { RecipientAddress } from '#/lib/mail/address.ts'
 import type { MailFolder } from '#/lib/mail-folders.ts'
 
 /** A connected mailbox's provider. */
@@ -95,12 +96,14 @@ export type SendResult = {
  *
  * The provider builds the wire format: Gmail takes RFC 5322 MIME, Graph takes
  * its own JSON `sendMail`, and the seam is the structured message either way.
+ * Recipients carry the display name the user gave them, when they gave one,
+ * so the `To:` header and Graph's `name` both come from the same entry.
  */
 export type NewMessagePayload = {
   subject: string
-  to: string[]
-  cc: string[]
-  bcc: string[]
+  to: RecipientAddress[]
+  cc: RecipientAddress[]
+  bcc: RecipientAddress[]
   /** Plain text, exactly as the user wrote it. */
   text: string
   /** Rich alternative derived from the text; never generated on its own. */

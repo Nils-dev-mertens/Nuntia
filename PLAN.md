@@ -207,6 +207,8 @@ Useful checks: `bun run typecheck`, `bun run lint`, `bun run build`.
 - [x] **Reply quoting** — replies quote the original as HTML in a `blockquote` instead of a wall of `>` lines
 - [x] 262 tests passing; typecheck and lint pass; production build succeeds (TanStack `inputValidator()` deprecation warnings remain)
 - [x] **Attachments on send** — composer upload, bounded server-side validation, and `multipart/mixed` MIME with base64 attachment parts
+- [x] **Recipient display names on new mail** — `Name <address>` entries parse end to end through the shared `src/lib/mail/address.ts`; the composer shows a new-contact card for unknown recipients (a service address like `info@…` prefills with the full address, never "info"), and a successful send stores the name on the contact and greets by it (issue #26)
+- [x] **Manual contact management** — "New contact" dialog on the directory (`src/lib/contacts/manual.ts` + `actions.ts`: validated email/name, context saved as user-owned, idempotent tags), editable display name and relationship stats (since / emails / threads / last contact) plus a Message quick action (`/compose?to=…`) on the contact page (issue #26)
 - [x] **Topic / goal editing UI** — authenticated editor with validated saves and database persistence
 - [x] **Per-sender parsing controls** — account-wide defaults plus per-sender overrides for quotes/greetings/signatures, removed text shown per message, settings re-parse the open thread on save
 - [x] **Reply style per sender** — account-wide greeting/signature defaults with per-sender overrides that fall back to the user's own most recent message

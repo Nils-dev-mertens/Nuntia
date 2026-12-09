@@ -13,10 +13,11 @@
 
 import { createHash } from 'node:crypto'
 
-import { and, asc, desc, eq, inArray } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 
 import { db } from '#/db/index.ts'
 import { contacts } from '#/db/schema.ts'
+import type { RecipientAddress } from '#/lib/mail/address.ts'
 
 import { normaliseContactEmail } from './matching.ts'
 
@@ -190,7 +191,7 @@ export async function listContactSuggestions(
 }
 
 /**
- * Remember addresses the user sent to.
+ * Remember the recipients the user just sent to, with the names they carried.
  *
  * Synced mail teaches the address book on its own, but a send does not wait for
  * the next sync: Gmail's refresh can fail, and Graph reports no thread at all, so
@@ -198,21 +199,31 @@ export async function listContactSuggestions(
  * name next time. Only called after the provider accepted the message, so a
  * refused send cannot leave a contact behind.
  *
- * Names are left alone — nothing here knows one — and an existing name survives,
- * which is what lets a later nameless sighting keep what mail already taught.
+ * A name the user entered wins over one the mail learned; an entry without a
+ * name never erases the stored one, which is what lets a later nameless send
+ * keep what earlier mail taught.
  */
-export async function recordContactedAddresses(
+export async function recordContactedRecipients(
   accountId: string,
-  emails: Iterable<string>,
+  recipients: Iterable<RecipientAddress>,
 ): Promise<void> {
   const now = new Date()
-  const rows = [
-    ...new Set(
-      [...emails]
-        .map((email) => normaliseContactEmail(email))
-        .filter((email) => email.length > 0),
-    ),
-  ].map((email) => ({ accountId, email, updatedAt: now }))
+  const byEmail = new Map<string, string | null>()
+  for (const recipient of recipients) {
+    const email = normaliseContactEmail(recipient.email)
+    if (!email) continue
+    // The first name seen for an address wins, so a bare Cc entry listed
+    // after a named To entry cannot overwrite the name.
+    if (byEmail.get(email)) continue
+    byEmail.set(email, recipient.name?.trim() || null)
+  }
+
+  const rows = [...byEmail].map(([email, name]) => ({
+    accountId,
+    email,
+    name,
+    updatedAt: now,
+  }))
 
   if (rows.length === 0) return
 
@@ -221,8 +232,29 @@ export async function recordContactedAddresses(
     .values(rows)
     .onConflictDoUpdate({
       target: [contacts.accountId, contacts.email],
-      set: { updatedAt: now },
+      set: {
+        // Same coalesce-protect the sync writes: a non-empty name replaces the
+        // learned one, an empty one keeps it.
+        name: sql`coalesce(nullif(excluded.name, ''), ${contacts.name})`,
+        updatedAt: now,
+      },
     })
+}
+
+/**
+ * Remember bare addresses the user sent to, without a name.
+ *
+ * Kept for callers that only know addresses; the send path uses
+ * `recordContactedRecipients` so a user-entered name is stored too.
+ */
+export async function recordContactedAddresses(
+  accountId: string,
+  emails: Iterable<string>,
+): Promise<void> {
+  await recordContactedRecipients(
+    accountId,
+    [...emails].map((email) => ({ email, name: null })),
+  )
 }
 
 /**
