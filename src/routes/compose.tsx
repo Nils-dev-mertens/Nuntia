@@ -21,9 +21,14 @@ import {
 
 export const Route = createFileRoute('/compose')({
   // `?to=a@b.com` prefills the recipient field — the contact page's Message
-  // button links here. Only the page route reads it; the inbox overlay does not.
-  validateSearch: (search: Record<string, unknown>): { to?: string } => ({
+  // button links here. `?account=<id>` starts the composer on that mailbox,
+  // so the inbox's drafts section rows can deep-link back into the saved draft. Only
+  // the page route reads them; the inbox overlay does not.
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { to?: string; account?: string } => ({
     to: typeof search.to === 'string' ? search.to : undefined,
+    account: typeof search.account === 'string' ? search.account : undefined,
   }),
   loader: async () => {
     const state = await loadComposeState()
@@ -35,7 +40,7 @@ export const Route = createFileRoute('/compose')({
 
 function ComposePage() {
   const { accounts, suggestions, concepts, scheduled } = Route.useLoaderData()
-  const { to: initialTo } = Route.useSearch()
+  const { to: initialTo, account } = Route.useSearch()
   const router = useRouter()
 
   return (
@@ -45,6 +50,7 @@ function ComposePage() {
       concepts={concepts}
       scheduled={scheduled}
       initialTo={initialTo}
+      initialAccountId={account}
       loadStyle={(input) => loadStylePreview({ data: input })}
       onSaveConcept={(input) => saveConceptAction({ data: input })}
       onDeleteConcept={(accountId) =>

@@ -121,6 +121,7 @@ export function Compose({
   concepts = [],
   scheduled = [],
   initialTo = '',
+  initialAccountId,
   onSaveConcept,
   onDeleteConcept,
   onSchedule,
@@ -150,6 +151,12 @@ export function Compose({
    * the contact page's Message button). Only the page route passes one.
    */
   initialTo?: string
+  /**
+   * The mailbox to start on (`/compose?account=<id>`, from the drafts page's
+   * rows). Unknown ids fall back to the first account; the resume effect then
+   * restores that mailbox's concept. Only the page route passes one.
+   */
+  initialAccountId?: string
   /** Auto-save the in-progress thread as a concept. */
   onSaveConcept?: (
     input: ComposeInput,
@@ -165,7 +172,11 @@ export function Compose({
     id: string,
   ) => Promise<{ error: string | null; cancelled: boolean }>
 }) {
-  const [accountId, setAccountId] = useState(accounts[0]?.id ?? '')
+  const [accountId, setAccountId] = useState(
+    accounts.some((account) => account.id === initialAccountId)
+      ? initialAccountId!
+      : accounts[0]?.id ?? '',
+  )
   const [to, setTo] = useState(initialTo)
   const [cc, setCc] = useState('')
   const [bcc, setBcc] = useState('')

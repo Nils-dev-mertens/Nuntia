@@ -15,6 +15,7 @@ import { Link } from '@tanstack/react-router'
 import {
   Archive,
   Check,
+  FileText,
   Inbox,
   PenLine,
   Plus,
@@ -52,6 +53,7 @@ export function AppShell({
   accounts,
   doneCount = 0,
   folderCounts,
+  draftCount,
   onCompose,
   nav,
   profileEmail,
@@ -66,6 +68,8 @@ export function AppShell({
   doneCount?: number
   /** Archive/Spam/Deleted rows, so those destinations show how much is in them. */
   folderCounts?: { archive: number; spam: number; trash: number }
+  /** Saved unsent drafts, counted on the Drafts row. */
+  draftCount?: number
   /** Opens the compose overlay; the design puts it beside the list. */
   onCompose?: () => void
   /**
@@ -147,8 +151,15 @@ export function AppShell({
                   active={activeSection === 'folder:trash'}
                   onClick={() => onSelectSection?.('folder:trash')}
                   icon={<Trash2 aria-hidden="true" className="size-4" />}
-                  label="Deleted"
-                  count={folderCounts?.trash}
+                   label="Deleted"
+                   count={folderCounts?.trash}
+                 />
+                <NavRow
+                  active={activeSection === 'drafts'}
+                  onClick={() => onSelectSection?.('drafts')}
+                  icon={<FileText aria-hidden="true" className="size-4" />}
+                  label="Drafts"
+                  count={draftCount}
                 />
                 <Link
                   to="/contacts"
